@@ -3,14 +3,20 @@ package com.nuvio.app.features.player.desktop
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
+import java.awt.Component
 import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.KeyEventDispatcher
+import java.awt.KeyEventPostProcessor
 import java.awt.KeyboardFocusManager
+import java.awt.TextComponent
 import java.awt.Window
 import java.awt.event.KeyEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import javax.swing.text.JTextComponent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -269,16 +275,52 @@ internal fun applyMacosComposeFullscreenExit(
 }
 
 internal fun installDesktopAppFullscreenShortcuts(window: Window): () -> Unit {
+    val focusManager = KeyboardFocusManager.getCurrentKeyboardFocusManager()
     val dispatcher = KeyEventDispatcher { event ->
         if (!event.isDesktopAppFullscreenShortcut()) return@KeyEventDispatcher false
         toggleDesktopAppFullscreen(window)
         true
     }
-    KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
+    var fHeld = false
+    // The native player consumes its keys before postprocessing and handles F
+    // in its controls page. Handle the remaining F presses on Home/details.
+    val letterShortcut = KeyEventPostProcessor { event ->
+        if (event.keyCode == KeyEvent.VK_F && event.id == KeyEvent.KEY_RELEASED) {
+            fHeld = false
+            return@KeyEventPostProcessor false
+        }
+        val source = event.component ?: return@KeyEventPostProcessor false
+        if (source !== window && SwingUtilities.getWindowAncestor(source) !== window) {
+            return@KeyEventPostProcessor false
+        }
+        if (event.isConsumed || event.id != KeyEvent.KEY_PRESSED || event.keyCode != KeyEvent.VK_F ||
+            event.isControlDown || event.isAltDown || event.isMetaDown || event.isAltGraphDown
+        ) return@KeyEventPostProcessor false
+        if (source.isFullscreenTextEntry() || focusManager.focusOwner.isFullscreenTextEntry()) {
+            return@KeyEventPostProcessor false
+        }
+        event.consume()
+        if (!fHeld) {
+            fHeld = true
+            toggleDesktopAppFullscreen(window)
+        }
+        true
+    }
+    val focusListener = object : WindowAdapter() {
+        override fun windowLostFocus(event: WindowEvent) { fHeld = false }
+    }
+    focusManager.addKeyEventDispatcher(dispatcher)
+    focusManager.addKeyEventPostProcessor(letterShortcut)
+    window.addWindowFocusListener(focusListener)
     return {
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
+        focusManager.removeKeyEventDispatcher(dispatcher)
+        focusManager.removeKeyEventPostProcessor(letterShortcut)
+        window.removeWindowFocusListener(focusListener)
     }
 }
+
+private fun Component?.isFullscreenTextEntry(): Boolean =
+    this is JTextComponent || this is TextComponent || this?.inputMethodRequests != null
 
 private fun KeyEvent.isDesktopAppFullscreenShortcut(): Boolean {
     if (id != KeyEvent.KEY_PRESSED) return false
