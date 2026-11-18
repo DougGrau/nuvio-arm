@@ -1326,10 +1326,11 @@ void onOverlaySnapshot(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 bool syncInlineControlsScale(WebKitWebView *view) {
-    // The inline host is already in Wayland logical pixels. WebKitGTK also
-    // zooms the whole page by the X11 font DPI / 96, even at GDK window scale 1.
-    // Cancel that extra zoom in this view; Wayland supplies the display scale.
-    const double dpi = gdk_screen_get_resolution(gtk_widget_get_screen(GTK_WIDGET(view)));
+    // WebKitGTK derives its page DPI from the default GDK screen, even when
+    // this view lives on our separate controls display. Normalize that DPI,
+    // not the controls screen's (which can be twice as large at scale 1).
+    // The Wayland HUD surface then supplies the monitor's display scale once.
+    const double dpi = gdk_screen_get_resolution(gdk_screen_get_default());
     const double zoom = std::isfinite(dpi) && dpi > 0 ? 96.0 / dpi : 1.0;
     if (std::abs(webkit_web_view_get_zoom_level(view) - zoom) < 0.000001) return false;
     webkit_web_view_set_zoom_level(view, zoom);
