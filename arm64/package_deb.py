@@ -72,7 +72,12 @@ def dependencies(wayland=True):
 
 def verify_archive(artifact, package_tree, version):
     """Read the actual Debian payload and compare every staged entry."""
-    for field, value in (('Package', PACKAGE), ('Version', version), ('Architecture', 'arm64')):
+    control = (package_tree / 'DEBIAN/control').read_text()
+    expected_dependencies = next(line.removeprefix('Depends: ') for line in control.splitlines()
+                                 if line.startswith('Depends: '))
+    fields = (('Package', PACKAGE), ('Version', version), ('Architecture', 'arm64'),
+              ('Depends', expected_dependencies))
+    for field, value in fields:
         actual = subprocess.check_output(['dpkg-deb', '-f', artifact, field], text=True).strip()
         require(actual == value, f'Incorrect package {field}: {actual}')
     expected = {name: value for name, value in manifest(package_tree).items()
