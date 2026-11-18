@@ -1,0 +1,1 @@
+libasound2t64, libbrotli1, libbz2-1.0, libc6, libexpat1, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libglvnd0, libglx0, libpng16-16t64, libstdc++6, libx11-6, libxau6, libxcb1, libxdmcp6, libxext6, libxi6, libxrender1, libxtst6, xdg-utils, zlib1g, libmpv2, libwebkit2gtk-4.1-0, libxcomposite1, gstreamer1.0-plugins-good, gstreamer1.0-libav, glib-networking

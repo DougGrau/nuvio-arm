@@ -1,0 +1,22 @@
+{
+  "config_jar_sha256": "a623320fc2f1adfb34f2607f833f8c83dbf4f2599b6a6a5a5c58e5798a7320b1",
+  "entries": {
+    "com/nuvio/app/core/build/AppVersionConfig.class": "ee7dc9a4faf9046cb7b66dbd7727b1189139de75bfd5c053cbef845a952a3ae2",
+    "com/nuvio/app/core/diagnostics/SentryConfig.class": "91ebe36a201f230efe8cf9bc360df06fb3328ed08cf91ef82a6aacfb4af81c55",
+    "com/nuvio/app/core/network/SupabaseConfig.class": "c1ba069f924fdcee16faeaeb49454e7aee94b840e90de0123c26a96f31371eec",
+    "com/nuvio/app/features/debrid/PremiumizeConfig.class": "e84ac816ba8ea739fe7682be3ecda7c677c95ff671d91ae0cb39cdf280d8c551",
+    "com/nuvio/app/features/details/ImdbEpisodeRatingsConfig.class": "487c1a4b895cc308d725a85ff851a612ad091b2130791d35dafad6ef408f6350",
+    "com/nuvio/app/features/discordrpc/DiscordConfig.class": "d40e8947815e240bae17e5dc04aec4aaf3c81a28e48619c4952503ac9d109578",
+    "com/nuvio/app/features/mdblist/MdbListConfig.class": "5695eb1ad3f7fb9718cfd58fd7afcc33853a5e9f96d092693213fe1324247281",
+    "com/nuvio/app/features/player/skip/IntroDbConfig.class": "1ae885f47110af3ca997d847b1000592046151a03d46ba54fa6953aef4e9f6fb",
+    "com/nuvio/app/features/settings/CommunityConfig.class": "fe4638635008c1b4189831817fc077d9b77f7ad1d1e8aff0de72456c752ff951",
+    "com/nuvio/app/features/simkl/SimklConfig.class": "48b93d560b76c9f5b0a351c378bded6cf137fdd95f07994cf6826a9cdcb45d35",
+    "com/nuvio/app/features/tmdb/TmdbConfig.class": "fe73808b8c2c21187ee62180e8d1fcb3d98105c9053e9d02404b25b78505fdf9",
+    "com/nuvio/app/features/trakt/TraktConfig.class": "e0d5f9b80d66cdbc62d28aefe132d3f8f0753e9440ed62411c406f157c646abf"
+  },
+  "source_app_jar": "composeApp-desktop-1e235c7dcd7ae78ceb2f4098dfbf7f2.jar",
+  "source_app_sha256": "6f1aa9e1e9ccddc219e10bc9201bb08f5d645d16ad35ab917789131ac238ac14",
+  "upstream_commit": "fca444b96ea03251fb21dc46ac5de035d3358806",
+  "upstream_release": "0.1.36-alpha",
+  "upstream_repository": "https://github.com/NuvioMedia/NuvioDesktop"
+}

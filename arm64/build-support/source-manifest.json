@@ -1,0 +1,27 @@
+{
+  "adaptations": {
+    "main-lab/cursor/overlay.sh": "Use explicit build JDK and tolerate an absent user installation during staging.",
+    "main-lab/home-gpu/build.py": "Use explicit NUVIO_BUILD_JDK or JAVA_HOME instead of the original workspace path."
+  },
+  "copied_files": {
+    "main-host/RedirectHost.java": "a06e6a6144652771844defa6b3f901fe87acbf3baf36323d6c7093da9cd1332c",
+    "main-host/RedirectLinuxResolver.java": "7a6777b781cdc95c249c3e45c598427cd72d2454e2d346b69a624417dc589a53",
+    "main-host/RedirectWindow.java": "27c4e696154a5b2604fffa957ab91a96069a9e9e8fbe9d769521213b55fbca59",
+    "main-host/RenderOnlyMain.java": "1ce178b6ae848a54bfdf0ac1793bdc74af4b8b0bd55f846f56f9c2f83c61ccdf",
+    "main-lab/cursor/PatchEvents.java": "ac671d214a3a2a7a3fa9930bfe868c855cb7bb014fd8597762e44ed1ada2748a",
+    "main-lab/cursor/PatchHost.java": "b8861b42fdc6e4e5c350a6d03f11a5a14bf978a0719be262156acde9dce8729a",
+    "main-lab/cursor/overlay.sh": "5c7acbebf8dafeaef928a70a94f5bcc565bfc638ab2faf27e0f81487dc804aac",
+    "main-lab/cursor/src/PlayerPointer.java": "87aff37c58509a59eaaf2a42a23c773128d744ccab8ed0e3acac5c3451d3b252",
+    "main-lab/cursor/src/WaylandPlayerHost.java": "18f25f08f123f73047d55bcb127ae4cafb1bc639647ef5215b3ac4c6777b1ae6",
+    "main-lab/home-gpu/Patch.java": "fca2bd356066ec9c7dfdd052d4ccfb92e4827a7cc2158067ab7b6857d9d07e88",
+    "main-lab/home-gpu/build.py": "6ae6dfafb6394ca61470f5d19a66e367741a144a60c8b32ee6bfea35042b3d4b",
+    "main-lab/home-gpu/src/com/nuvio/app/desktop/HomeRenderer.java": "15294edb2d5ef78d0fc20f69bd5609f140a6014acb7b75990e27a7277c4d4f9d",
+    "main-lab/home-gpu/ui.cpp": "75e7232ff127497a315758a71ef59ddb0f3a4fd1dfac365a9c8eee7ff828979f",
+    "main-lab/render/fractional.c": "741caa696278b6022b8be4b6b266551afbc9a2dff1e7f6733745e2e0cbfb4618",
+    "main-lab/render/fractional.h": "f80e4ce3707164e8834bd5810591aec95a2c8ded23205cbe20ac411e8f3d4227",
+    "main-lab/render/viewport.c": "62de15f2fc06cf3eec6aaeb2b90eff408b683f4292bbd5033659c4924835ff4f",
+    "main-lab/render/viewport.h": "6e839e9a46693ebcadd8abeb1e0e3dea0fa518cc832c1cf0954fde418ddb5ca4"
+  },
+  "source_project": "Nuvio ARM local builds through 0.1.36~alpha+local10",
+  "upstream_commit": "fca444b96ea03251fb21dc46ac5de035d3358806"
+}
