@@ -542,6 +542,10 @@ const togglePlayerFullscreen = (fromEscape = false) => {
   send("toggleFullscreen", fromEscape ? 1 : 0);
 };
 
+// Forwarded native GTK keys can have a key value without a physical code.
+const isFullscreenLetterKey = event => event.code === "KeyF" || event.key === "f" || event.key === "F";
+let fullscreenShortcutHeld = false;
+
 const hidePlayerToast = token => {
   if (!playerToast || (token != null && token !== playerToastToken)) return;
   if (isSpeedBoosting) {
@@ -3236,6 +3240,7 @@ document.addEventListener("focusout", () => {
   }, 0);
 }, true);
 window.addEventListener("blur", () => {
+  fullscreenShortcutHeld = false;
   isChromePointerInside = false;
   isChromePointerDown = false;
   isChromeFocusInside = false;
@@ -4166,6 +4171,9 @@ root.addEventListener("wheel", event => {
 }, { passive: false });
 
 document.addEventListener("keyup", event => {
+  if (isFullscreenLetterKey(event) || event.code === "F11" || event.key === "F11") {
+    fullscreenShortcutHeld = false;
+  }
   if (event.key === "Alt" || event.key === "Control" || event.key === "Meta" || event.metaKey || event.ctrlKey || event.altKey) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     return;
@@ -4206,18 +4214,20 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
-  // Let native buttons, sliders and Tab handle keys within Picture.
-  if (activeModal === "picture" && pictureModal.contains(event.target)) return;
   if (playbackErrorText()) return;
-  const isMacFullscreenShortcut = event.code === "KeyF" && event.metaKey && event.ctrlKey && !event.altKey;
-  const isPlainKeyF = event.code === "KeyF" && !event.metaKey && !event.ctrlKey && !event.altKey;
-  if (event.code === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
+  const isMacFullscreenShortcut = isFullscreenLetterKey(event) && event.metaKey && event.ctrlKey && !event.altKey;
+  const isPlainKeyF = isFullscreenLetterKey(event) && !event.metaKey && !event.ctrlKey && !event.altKey;
+  if (event.code === "F11" || event.key === "F11" || isMacFullscreenShortcut || (isPlainKeyF && !isTextEntryTarget(event.target))) {
     clearSpaceHoldTimerAndStopSpeedBoost();
     event.preventDefault();
+    if (event.repeat || fullscreenShortcutHeld) return;
+    fullscreenShortcutHeld = true;
     focusShortcutRoot();
     togglePlayerFullscreen();
     return;
   }
+  // Let native buttons, sliders and Tab handle other keys within Picture.
+  if (activeModal === "picture" && pictureModal.contains(event.target)) return;
   if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Alt" || event.key === "Control" || event.key === "Meta") {
     clearSpaceHoldTimerAndStopSpeedBoost();
     return;
