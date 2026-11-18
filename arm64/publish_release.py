@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 
 
@@ -28,10 +29,10 @@ def git(*args, **kwargs):
     return run(["git", "-C", ROOT, *args], **kwargs)
 
 
-def api(path, payload=None):
+def api(path, payload=None, method="PATCH"):
     command = ["gh", "api", path]
     if payload is not None:
-        command += ["--method", "PATCH", "--input", "-"]
+        command += ["--method", method, "--input", "-"]
     return json.loads(run(command, input=json.dumps(payload) if payload is not None else None))
 
 
@@ -136,6 +137,16 @@ def verify_asset(asset, path):
         raise ValueError(f"Different bytes already published as {path.name}")
 
 
+def uploaded_asset(release_id, name):
+    for attempt in range(5):
+        assets = api(f"{API}/releases/{release_id}/assets?per_page=100")
+        asset = next((item for item in assets if item["name"] == name), None)
+        if asset and asset.get("state") == "uploaded":
+            return asset
+        time.sleep(1)
+    raise RuntimeError(f"GitHub has not confirmed the upload of {name}; retry publication")
+
+
 def publish(artifact):
     info = metadata(artifact)
     version = info["Version"]
@@ -179,11 +190,11 @@ def publish(artifact):
                 git("update-ref", "refs/nuvio-releases/" + receipt.stem, source)
                 # An ordinary push refuses to replace a conflicting remote tag.
                 run(["git", "-C", ROOT, "push", REMOTE, source + ":refs/tags/" + tag])
-                notes = Path(directory) / "notes.md"
-                notes.write_text(expected_notes(version, checksum, source))
-                run(["gh", "release", "create", tag, "--repo", REPOSITORY, "--draft",
-                     "--verify-tag", "--title", "Nuvio ARM " + version, "--notes-file", notes])
-                release = next(item for item in list_releases() if item["tag_name"] == tag)
+                release = api(f"{API}/releases", {
+                    "tag_name": tag, "target_commitish": source, "draft": True,
+                    "name": "Nuvio ARM " + version,
+                    "body": expected_notes(version, checksum, source),
+                }, method="POST")
             for path in (package, checksum_file):
                 assets = api(f'{API}/releases/{release["id"]}/assets?per_page=100')
                 asset = next((item for item in assets if item["name"] == path.name), None)
@@ -195,8 +206,7 @@ def publish(artifact):
                     if not release["draft"]:
                         raise ValueError(f"Published release is missing {path.name}")
                     run(["gh", "release", "upload", tag, path, "--repo", REPOSITORY])
-                    assets = api(f'{API}/releases/{release["id"]}/assets?per_page=100')
-                    asset = next(item for item in assets if item["name"] == path.name)
+                    asset = uploaded_asset(release["id"], path.name)
                 verify_asset(asset, path)
             newest = is_newest(version, list_releases())
             if release["draft"]:
