@@ -359,9 +359,40 @@ void gtkSync(std::function<void()> fn) {
 // painting, but give its entire native subtree an empty visible/input region.
 // The actual window receives input from AWT, in GTK logical coordinates.
 std::set<Window> inlineHosts; // GTK thread only
+GdkDisplay *inlineDisplay = nullptr; // GTK thread only; retained for warm controls
+
+GdkDisplay *inlineControlsDisplay() {
+    if (inlineDisplay) return inlineDisplay;
+    GdkDisplay *shared = gdk_display_get_default();
+    if (!shared || !GDK_IS_X11_DISPLAY(shared)) return nullptr;
+    // JBR also uses GTK's default display to draw the Wayland title bar.
+    // Changing its scale resizes the decorations without relaying out AWT.
+    // Give the logical-pixel controls their own connection and never replace
+    // or change the default display used by the rest of the application.
+    GdkDisplay *display = gdk_display_open(gdk_display_get_name(shared));
+    if (!display) return nullptr;
+    if (!GDK_IS_X11_DISPLAY(display)) {
+        gdk_display_close(display);
+        return nullptr;
+    }
+    gdk_x11_display_set_window_scale(display, 1);
+    inlineDisplay = display;
+    return display;
+}
+
+void setControlsScreen(GtkWidget *window, GdkDisplay *display) {
+    GdkScreen *screen = gdk_display_get_default_screen(display);
+    if (gtk_widget_get_screen(window) == screen) return;
+    // Warm views are kept unrealized until adoption. Select their screen and
+    // matching visual before creating the native controls window.
+    gtk_window_set_screen(GTK_WINDOW(window), screen);
+    GdkVisual *rgba = gdk_screen_get_rgba_visual(screen);
+    gtk_widget_set_visual(window, rgba);
+}
 
 int inlineXSize(int logical) {
-    GdkWindow *root = gdk_get_default_root_window();
+    GdkWindow *root = inlineDisplay
+        ? gdk_screen_get_root_window(gdk_display_get_default_screen(inlineDisplay)) : nullptr;
     int scale = root ? std::max(1, gdk_window_get_scale_factor(root)) : 1;
     return std::min<int64_t>(32767, std::max<int64_t>(1, int64_t(logical) * scale));
 }
@@ -370,11 +401,8 @@ Window inlineControlsCreate(int logicalWidth, int logicalHeight) {
     ensureGtk();
     Window host = 0;
     gtkSync([&] {
-        GdkDisplay *display = gdk_display_get_default();
-        if (!display || !GDK_IS_X11_DISPLAY(display)) return;
-        // Only the offscreen GTK controls use this display on the native
-        // Wayland path. AWT continues to use the compositor's monitor scale.
-        gdk_x11_display_set_window_scale(display, 1);
+        GdkDisplay *display = inlineControlsDisplay();
+        if (!display) return;
         Display *x = GDK_DISPLAY_XDISPLAY(display);
         int eventBase, errorBase;
         if (!XShapeQueryExtension(x, &eventBase, &errorBase)) return;
@@ -399,7 +427,7 @@ Window inlineControlsCreate(int logicalWidth, int logicalHeight) {
 void inlineControlsResize(Window host, int logicalWidth, int logicalHeight) {
     gtkSync([=] {
         if (!inlineHosts.count(host)) return;
-        Display *x = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
+        Display *x = GDK_DISPLAY_XDISPLAY(inlineDisplay);
         XResizeWindow(x, host, inlineXSize(logicalWidth), inlineXSize(logicalHeight));
         XFlush(x);
     });
@@ -408,7 +436,7 @@ void inlineControlsResize(Window host, int logicalWidth, int logicalHeight) {
 void inlineControlsDestroy(Window host) {
     gtkSync([=] {
         if (!inlineHosts.erase(host)) return;
-        Display *x = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
+        Display *x = GDK_DISPLAY_XDISPLAY(inlineDisplay);
         XDestroyWindow(x, host);
         XFlush(x);
     });
@@ -1911,6 +1939,8 @@ gboolean createWebviewOnGtk(gpointer data) {
         webkit_settings_set_javascript_can_access_clipboard(settings, TRUE);
     }
 
+    setControlsScreen(win, player->inlineControls ? inlineDisplay : gdk_display_get_default());
+
     g_signal_connect(wv, "load-changed", G_CALLBACK(onLoadChanged), player);
     g_signal_connect(wv, "load-failed", G_CALLBACK(onLoadFailed), nullptr);
     // A web-process death (crash, OOM kill) silently blanks the page: pending
@@ -2286,6 +2316,7 @@ gboolean warmupOnGtk(gpointer data) {
     // shown: WebKit loads and lays the page out unmapped, and adoption picks
     // the whole structure up mid-flight.
     GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    if (inlineDisplay) setControlsScreen(win, inlineDisplay);
     gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
     gtk_widget_set_app_paintable(win, TRUE);
     GdkScreen *screen = gtk_widget_get_screen(win);
