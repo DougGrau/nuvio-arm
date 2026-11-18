@@ -165,10 +165,17 @@ def publish(artifact):
             if metadata(package) != info:
                 raise ValueError("The package changed while preparing its upload. Retry publication.")
             checksum = digest(package)
+            local_checksum = f"{checksum}  {artifact.name}\n"
+            # GitHub rewrites '~' in asset names. Select a stable download name
+            # before uploading so the downloadable checksum names the real asset.
+            asset_name = package.name.replace("~", "-").replace(":", "-")
+            renamed = package.with_name(asset_name)
+            package.rename(renamed)
+            package = renamed
             checksum_file = package.with_name(package.name + ".sha256")
             checksum_file.write_text(f"{checksum}  {package.name}\n")
             checksum_tmp = artifact.with_name(artifact.name + ".sha256.tmp")
-            checksum_tmp.write_bytes(checksum_file.read_bytes())
+            checksum_tmp.write_text(local_checksum)
             checksum_tmp.replace(artifact.with_name(artifact.name + ".sha256"))
             releases = list_releases()
             release = next((item for item in releases if item["tag_name"] == tag), None)

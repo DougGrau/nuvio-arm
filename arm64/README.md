@@ -16,7 +16,7 @@ Each successful build verifies the complete Debian payload, then automatically p
 
 The release tag contains a snapshot of the current nonignored project source, including pending working changes. Creating that snapshot leaves the checkout, branch and staging index in place. Source snapshots record the project when the package is published. The installer itself comes from the supplied application image, so compile and verify that image before packaging.
 
-Debian versions appear verbatim in release titles. Git tags encode characters that Git prohibits, so `0.1.36~alpha+local10` becomes `v0.1.36%7Ealpha+local10`. Debian version comparison determines the Latest release. An upload stays a draft until GitHub's asset hashes and sizes match the local files.
+Debian versions appear verbatim in release titles and package metadata. Git tags encode characters that Git prohibits, so `0.1.36~alpha+local10` becomes `v0.1.36%7Ealpha+local10`. Download filenames use a hyphen in place of `~` and `:` because GitHub rewrites those characters. The accompanying checksum uses the exact download filename. Debian version comparison determines the Latest release. An upload stays a draft until GitHub's asset hashes and sizes match the local files.
 
 Use a new version when the application changes. Repeating a version with identical contents reuses its verified installer and release. A same-version content mismatch stops with a version-bump message. A failed upload retains the local `.deb` and prints this retry command.
 
