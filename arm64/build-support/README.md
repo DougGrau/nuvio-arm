@@ -84,7 +84,7 @@ bash arm64/build-support/main-lab/cursor/overlay.sh \
 
 `composeApp/libs/release-client-config.jar` contains twelve platform-independent
 client configuration classes extracted from Nuvio Desktop's public
-`0.1.36-alpha` application JAR. Each class was verified byte-for-byte against
+`0.1.38-alpha` application JAR. Each class was verified byte-for-byte against
 that release. The source archive digest, class digests and retained config JAR
 digest are in `release-client-config.json`. These are the upstream application's
 client settings. Account sessions, add-on credentials, libraries and watch
@@ -100,7 +100,9 @@ python3 arm64/build-support/extract-release-config.py \
 ```
 
 The repository descends from `NuvioMedia/NuvioDesktop` commit
-`fca444b96ea03251fb21dc46ac5de035d3358806`. The included ARM engine library was
+`fca444b96ea03251fb21dc46ac5de035d3358806` (`0.1.36-alpha`) and is merged with
+`35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d` (`0.1.38-alpha`), whose release ships the same engine library.
+The included ARM engine library was
 built from `NuvioMedia/nuvio-engine` commit
 `167f8541d2e07212a9cf7034b9ca4a0c3b6be4d3`. Upstream licenses and notices remain
 with the application sources and packaged dependencies.

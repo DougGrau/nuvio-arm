@@ -63,6 +63,8 @@ constexpr uint64_t kUiTrackChange = 1;
 constexpr uint64_t kUiPictureChange = 3;
 constexpr uint64_t kIrisHevcPreload = 2;
 constexpr uint64_t kRestoreHdrPlayback = 4;
+constexpr uint64_t kOverlayReplyTag = 0x6f766c79;  // 'ovly': overlay-add reply_userdata (high 32 bits)
+constexpr int kDirtyReportedSnapSkipTicks = 90;
 
 // The GTK tick also drives input, layout and fades. Limit just the expensive
 // full-window WebKit readback. A 2880x1800 BGRA snapshot is almost 20 MiB.
@@ -139,6 +141,16 @@ struct Player {
     cairo_surface_t *snapSurf = nullptr;      // buffer mpv's overlay points at
     cairo_surface_t *snapSurfPrev = nullptr;  // kept one push longer: mpv may
                                               // still sample it mid-frame
+    // overlay-add is issued async: a synchronous mpv_command blocks the GTK thread
+    // ~3.5ms per frame waiting on the busy playback core. mpv copies the pixels
+    // when the command EXECUTES, so a surface must not be freed while an add that
+    // points at it is still queued. Adds carry a sequence number, the event loop
+    // records completions, and overlayBarrier() (a synchronous no-op; mpv runs
+    // commands in order) drains the queue before any surface is freed.
+    std::atomic<uint64_t> overlaySeqIssued{0};
+    std::atomic<uint64_t> overlaySeqDone{0};
+    int64_t overlayAsyncAt = 0;
+    std::atomic<bool> overlayAddFailed{false};  // set by the event loop when an async add fails
     bool snapInFlight = false;
     int snapWaitTicks = 0;  // watchdog: ticks spent waiting on the in-flight snapshot
     // Snapshot requests are generation-stamped: a watchdog reset (or teardown)
@@ -163,11 +175,8 @@ struct Player {
     std::atomic<bool> uiTracksDirty{true};
     std::string uiAudioTracks = "[]";
     std::string uiSubtitleTracks = "[]";
-    long lastUiPos = -1;
-    long lastUiBuf = -1;
-    long lastUiVol = -1;
-    bool lastUiPaused = false;
-    bool lastUiLoading = false;
+    bool overlayDirtyReported = false;
+    std::string lastUpdateJs;
     // Controls-state payload buffering (macOS/Windows parity): the first
     // updateControls arrives before the page defines window.playerControls, so a
     // fire-and-forget eval loses it and the loading screen shows a bare spinner
@@ -734,6 +743,7 @@ void wakeSnapshots(Player *player) {
 
 void flushControlsJson(Player *player) {
     wakeSnapshots(player);
+    player->lastUpdateJs.clear();
     if (!player->webview || player->pendingControlsJson.empty()) return;
     std::string script =
         "(function(){if(!window.playerControls)return 'missing';"
@@ -1038,6 +1048,7 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
     // it is up. cursorActivity also arrives while hidden (mouse woke the UI) and
     // must re-activate compositing so the fade-in is actually shown.
     if (type) wakeSnapshots(player);
+    if (type) player->lastUpdateJs.clear();
     if (type) {
         if (strcmp(type, "pictureHdrWindow") == 0) {
             const char *request[] = {"script-message-to", mpv_client_name(player->mpv),
@@ -1088,6 +1099,13 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
     if (valV) g_object_unref(valV);
 }
 
+void onOverlayDirty(WebKitUserContentManager *, WebKitJavascriptResult *, gpointer data) {
+    auto *player = static_cast<Player *>(data);
+    if (!playerAlive(player)) return;
+    player->overlayDirtyReported = true;
+    wakeSnapshots(player);
+}
+
 // The overlay toplevel is a child of the AWT canvas at the X level, and player
 // close races Compose's canvas teardown against dispose(): when AWT destroys
 // the canvas first, X cascade-destroys the overlay's window, GDK reports it
@@ -1107,7 +1125,26 @@ void onOverlayDestroyed(GtkWidget *, gpointer data) {
 
 // Free the snapshot buffers (safe to call with none allocated). Only after
 // overlay-remove or teardown — mpv's overlay points into snapSurf's data.
+bool overlayBusy(Player *player) {
+    return player->overlaySeqIssued.load() > player->overlaySeqDone.load();
+}
+
+void markOverlayDone(Player *player, uint64_t seq) {
+    uint64_t cur = player->overlaySeqDone.load();
+    while (cur < seq && !player->overlaySeqDone.compare_exchange_weak(cur, seq)) {}
+}
+
+// Block until every queued overlay-add has executed (and copied its pixels).
+void overlayBarrier(Player *player) {
+    if (!player->mpv || !overlayBusy(player)) return;
+    uint64_t issued = player->overlaySeqIssued.load();
+    const char *noop[] = {"ignore", nullptr};
+    mpv_command(player->mpv, noop);
+    markOverlayDone(player, issued);
+}
+
 void releaseSnapshots(Player *player) {
+    overlayBarrier(player);
     if (player->snapSurf) cairo_surface_destroy(player->snapSurf);
     if (player->snapSurfPrev) cairo_surface_destroy(player->snapSurfPrev);
     player->snapSurf = player->snapSurfPrev = nullptr;
@@ -1188,11 +1225,29 @@ bool pushOverlayPixels(Player *player, cairo_surface_t *surf, int displayWidth,
                byteCount) == 0) {
         cairo_surface_destroy(surf);
         if (player->snapStill < 1000) player->snapStill++;
-        if (player->snapStill >= 3) player->snapSkip = std::min(player->snapStill * 2, 15);
+        if (player->snapStill >= 3) {
+            player->snapSkip = player->overlayDirtyReported
+                                   ? std::min(player->snapStill * 8, kDirtyReportedSnapSkipTicks)
+                                   : std::min(player->snapStill * 2, 15);
+        }
         return true;
     }
     player->snapStill = 0;
     player->snapSkip = 0;
+    if (player->overlayAddFailed.exchange(false)) {
+        // The previous asynchronous add was rejected by mpv: report it like a failed push.
+        cairo_surface_destroy(surf);
+        return false;
+    }
+    if (overlayBusy(player)) {
+        if (g_get_monotonic_time() - player->overlayAsyncAt < 500000) {
+            // The previous add is still queued in mpv: drop this frame. The next
+            // capture differs from snapSurf, so it is pushed a tick later.
+            cairo_surface_destroy(surf);
+            return true;
+        }
+        overlayBarrier(player);  // reply overdue: drain the queue synchronously
+    }
     char addr[32], sw[16], sh[16], sstride[16], dw[16], dh[16];
     snprintf(addr, sizeof addr, "&%zu",
              (size_t)(uintptr_t)cairo_image_surface_get_data(surf));
@@ -1203,7 +1258,12 @@ bool pushOverlayPixels(Player *player, cairo_surface_t *surf, int displayWidth,
     snprintf(dh, sizeof dh, "%d", displayHeight);
     const char *cmd[] = {"overlay-add", "0", "0", "0", addr, "0",
                          "bgra", sw, sh, sstride, dw, dh, nullptr};
-    if (mpv_command(player->mpv, cmd) < 0) {
+    // No add is queued (checked above), so every earlier add has copied its
+    // pixels and snapSurfPrev can be freed below.
+    uint64_t seq = player->overlaySeqIssued.fetch_add(1) + 1;
+    player->overlayAsyncAt = g_get_monotonic_time();
+    if (mpv_command_async(player->mpv, (kOverlayReplyTag << 32) | (seq & 0xffffffffu), cmd) < 0) {
+        markOverlayDone(player, seq);
         cairo_surface_destroy(surf);
         return false;
     }
@@ -1432,6 +1492,7 @@ void compositeOverlay(Player *player) {
             // it 1:1 over a differently-sized window garbles the controls. The
             // first snapshot at the settled size repushes it a tick later.
             hideOverlay(player);
+            wakeSnapshots(player);
         }
     }
     if (separate || !active) {
@@ -1727,18 +1788,6 @@ gboolean pushPlayerUpdate(gpointer data) {
     volumeLevel = std::max(0.0, std::min(kMaxVolumePercent / 100.0, volumeLevel));
     bool paused = mpvGetFlag(player->mpv, "pause");
     bool loading = playerLoading(player);
-    long posSec = (long)position;
-    long bufSec = (long)bufferedPosition;
-    long vol = (long)(volumeLevel * 1000);
-    if (posSec != player->lastUiPos || bufSec != player->lastUiBuf || vol != player->lastUiVol ||
-        paused != player->lastUiPaused || loading != player->lastUiLoading) {
-        player->lastUiPos = posSec;
-        player->lastUiBuf = bufSec;
-        player->lastUiVol = vol;
-        player->lastUiPaused = paused;
-        player->lastUiLoading = loading;
-        wakeSnapshots(player);
-    }
     // Building these labels issues several synchronous mpv property reads per
     // track. Keep the existing 200 ms UI update but only refresh lists on change.
     if (!player->observingUiTracks || player->uiTracksDirty.exchange(false)) {
@@ -1766,6 +1815,8 @@ gboolean pushPlayerUpdate(gpointer data) {
     std::string js = std::string(head) + player->uiAudioTracks +
                      ",subtitleTracks:" + player->uiSubtitleTracks +
                      ",pictureCapabilities:" + player->uiPictureJson + "})";
+    if (js == player->lastUpdateJs) return G_SOURCE_CONTINUE;
+    player->lastUpdateJs = js;
     evalJs(player->webview, js);
     return G_SOURCE_CONTINUE;
 }
@@ -1885,6 +1936,8 @@ gboolean createWebviewOnGtk(gpointer data) {
         wv = gWarmupView;
         g_signal_connect(gWarmupUcm, "script-message-received::player",
                          G_CALLBACK(onPlayerMessage), player);
+        g_signal_connect(gWarmupUcm, "script-message-received::overlayDirty",
+                         G_CALLBACK(onOverlayDirty), player);
         gWarmupWindow = nullptr;
         gWarmupView = nullptr;
         gWarmupUcm = nullptr;
@@ -1900,8 +1953,11 @@ gboolean createWebviewOnGtk(gpointer data) {
 
         WebKitUserContentManager *ucm = webkit_user_content_manager_new();
         webkit_user_content_manager_register_script_message_handler(ucm, "player");
+        webkit_user_content_manager_register_script_message_handler(ucm, "overlayDirty");
         g_signal_connect(ucm, "script-message-received::player",
                          G_CALLBACK(onPlayerMessage), player);
+        g_signal_connect(ucm, "script-message-received::overlayDirty",
+                         G_CALLBACK(onOverlayDirty), player);
 
         // WebKit's DMABUF renderer yields controls snapshots with degraded alpha —
         // the semi-transparent chrome scrim reads back near-opaque (NVIDIA: stale or
@@ -2326,6 +2382,7 @@ gboolean warmupOnGtk(gpointer data) {
 
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler(ucm, "player");
+    webkit_user_content_manager_register_script_message_handler(ucm, "overlayDirty");
     // controlsReady = page scripts executed end to end (same readiness signal
     // the Windows warm-up waits for). One-shot latched; harmless after
     // adoption when the player's own handler is connected alongside.
@@ -2542,6 +2599,16 @@ void runEventLoop(Player *player) {
                 }
                 break;
             }
+            case MPV_EVENT_COMMAND_REPLY:
+                if ((event->reply_userdata >> 32) == kOverlayReplyTag) {
+                    // Rebuild the full sequence number from its low 32 bits.
+                    uint64_t issued = player->overlaySeqIssued.load();
+                    uint64_t seq = (issued & ~0xffffffffull) | (event->reply_userdata & 0xffffffffu);
+                    if (seq > issued) seq -= 0x100000000ull;
+                    markOverlayDone(player, seq);
+                    if (event->error < 0) player->overlayAddFailed.store(true);
+                }
+                break;
             case MPV_EVENT_LOG_MESSAGE: {
                 auto *msg = static_cast<mpv_event_log_message *>(event->data);
                 if (msg) NUVIO_LOG("mpv[%s] %s: %s", msg->level, msg->prefix, msg->text);
@@ -2596,6 +2663,15 @@ extern "C" {
 // types once and canonically; the bridge thread's gtk_init then no-ops.
 // Approach from skoruppa's linux-webkitgtk branch (initGtkEarly).
 JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
+    const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const char *sessionType = std::getenv("XDG_SESSION_TYPE");
+    if ((waylandDisplay && *waylandDisplay) ||
+        (sessionType && std::strcmp(sessionType, "wayland") == 0)) {
+        // Rootless XWayland leaves X11 windows un-reparented. AWT needs to know
+        // before it creates the first window, or its canvas can keep stale bounds.
+        setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
+    }
+
     // Same backend pin as gtkThreadMain: the controls overlay is driven with
     // X11/XComposite, so GTK must not come up on the Wayland backend here.
     gdk_set_allowed_backends("x11");
@@ -2612,7 +2688,7 @@ JNIEXPORT jlong JNICALL NP(create)(
     JNIEnv *env, jobject /*thiz*/, jlong hostViewPtr, jstring sourceUrl,
     jobjectArray headerLines, jboolean playWhenReady, jlong initialPositionMs,
     jstring controlsPageUrl, jint decoderPriority,
-    jboolean /*nvidiaRtxSuperResolutionEnabled*/, jobject eventSink) {
+    jboolean /*nvidiaRtxSuperResolutionEnabled*/, jboolean /*nvidiaRtxHdrEnabled*/, jobject eventSink) {
 
     // libmpv requires LC_NUMERIC=C (e.g. non-"C" locales with comma
     // decimals make mpv_create fail); the JVM uses java.util.Locale, so
@@ -2886,11 +2962,13 @@ JNIEXPORT void JNICALL NP(seekTo)(JNIEnv *, jobject, jlong handle, jlong positio
     p->ended.store(false);
 }
 
+// Exact: mpv keeps relative seeks on keyframes by default, which can overshoot by
+// up to one GOP (often ~10 s).
 JNIEXPORT void JNICALL NP(seekBy)(JNIEnv *, jobject, jlong handle, jlong offsetMs) {
     Player *p = asPlayer(handle);
     if (!p) return;
     std::string delta = std::to_string(offsetMs / 1000.0);
-    const char *cmd[] = {"seek", delta.c_str(), "relative", nullptr};
+    const char *cmd[] = {"seek", delta.c_str(), "relative+exact", nullptr};
     mpv_command(p->mpv, cmd);
     p->ended.store(false);
 }
@@ -3077,7 +3155,7 @@ JNIEXPORT void JNICALL NP(applySubtitleStyle)(
     jboolean useLibass, jboolean stripSdh) {
     Player *p = asPlayer(handle);
     if (!p) return;
-    mpv_set_property_string(p->mpv, "sub-ass-override", "scale");
+    mpv_set_property_string(p->mpv, "sub-ass-override", "no");
     mpv_set_property_string(p->mpv, "sub-color", jstringToUtf8(env, textColor).c_str());
     mpv_set_property_string(p->mpv, "sub-border-color", jstringToUtf8(env, outlineColor).c_str());
     std::string background = jstringToUtf8(env, backgroundColor);

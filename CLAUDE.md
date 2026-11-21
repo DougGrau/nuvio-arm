@@ -14,11 +14,11 @@ Private ARM64 Linux fork of Nuvio Desktop (Kotlin/Compose Desktop + a C++/JNI li
 | `WS/work/gradle-cache` | Kotlin 2.4.10 compiler and Compose plugin JARs used for direct compiles |
 | `WS/work/hdr/` | Codex's per-fix staging, release and GUI test folders. Treat as historical evidence: read, do not overwrite |
 | `WS/work/claude/` | Claude's own helpers: `ktc.py` (Kotlin compile), `gui/run.sh` and `gui/live.sh` (isolated GUI runs), `shaders/` (shader timing), `release/` (staging scripts), `npu/` (NPU benchmark kit) |
-| `~/.local/opt/nuvio-desktop-arm64/0.1.36-alpha` | The installed app image the user actually runs, with `../rollback/` copies |
+| `~/.local/opt/nuvio-desktop-arm64/0.1.36-alpha` | The installed app image the user actually runs, with `../rollback/` copies. The folder keeps this name whatever version it holds: the launcher and the release scripts point at it |
 
 ## How changes are built
 
-There is no working full Gradle build of the shipped image. The image is the upstream release plus patched Compose/Skiko JARs, JetBrains Runtime 25 and locally built native libraries, so changes are compiled individually and patched into a staged copy of the installed image.
+The shipped application JAR is the **official release JAR with only the fork's members replaced**: about 125 classes, the two ARM native libraries and the three player-ui files. Everything else in the image (patched Compose/Skiko JARs, JetBrains Runtime 25, ARM natives under `lib/app/resources`) is carried over from the previous image. Small changes are compiled individually and patched into a staged copy of the installed image.
 
 - **Native bridge** (`composeApp/src/desktopMain/native/linux/`): builds in about 5 s and is byte-reproducible against the installed copy.
   ```sh
@@ -32,12 +32,27 @@ There is no working full Gradle build of the shipped image. The image is the ups
   ```
   Replace only the classes you meant to change in the app JAR. Untouched classes from the same file can differ from the installed ones in debug metadata while having identical bytecode; check with `javap -p -c` before assuming a real difference.
 - **Player controls UI** (`composeApp/src/desktopMain/resources/player-ui/`): plain HTML/JS resources inside the app JAR.
+- **Whole app JAR with Gradle** (works; about 1.5 minutes). It builds every class but targets JVM 17 while the official JAR targets 11, so it is used to derive the fork's delta, not shipped whole.
+  ```sh
+  GRADLE_USER_HOME=WS/work/gradle-cache JAVA_HOME=WS/work/toolchain/jdk17 ANDROID_HOME=WS/work/toolchain/android-sdk \
+    ./gradlew :composeApp:desktopJar -x :composeApp:buildLinuxPlayerBridge -x :composeMediaPlayer:buildNativeLinux
+  ```
+
+## Updating to a new upstream release
+
+Done for 0.1.36 → 0.1.38 on 2026-11-21; `WS/work/claude/release/0.1.38-local1/release.py` is the worked example and `WS/work/claude/update-0.1.38/` holds its inputs.
+
+1. `git fetch upstream --tags`. The fork has no shared history with upstream, so merge with an explicit base: `git merge-tree --write-tree --merge-base=<old tag> HEAD <new tag>`, then `git read-tree -u -m HEAD <tree>` and resolve the listed conflicts. `player_bridge.cpp` needs the most care: keep the fork's Wayland HUD path (`pushOverlayPixels`, `drawWaylandOverlay`) and port upstream's changes into it.
+2. Download the official x86_64 `.deb` (`gh release download <tag> --repo NuvioMedia/NuvioDesktop`), check it against `SHA256SUMS.txt`, and compare its `lib/app` with the previous official release. If any library other than `composeApp-desktop-*.jar` changed, the patched Compose/Skiko JARs and natives must be redone (see `arm64/build-support/README.md`); for 0.1.38 none had.
+3. Refresh `composeApp/libs/release-client-config.jar` and its JSON from the new official JAR (`arm64/build-support/extract-release-config.py`) before building, because version constants are inlined at compile time.
+4. Build the merged tree and a pristine checkout of the new tag (a `git worktree`, with the fork's `composeApp/build.gradle.kts` and config JAR copied in) with the Gradle command above. Members that differ between the two JARs are the fork's delta; the pristine build must have the same member names as the official JAR.
+5. The release script applies that delta to the official JAR, swaps in the rebuilt bridge, carries the launcher configuration changes over to `Nuvio.cfg`, and verifies the result. Then test in the isolated session, including `NUVIO_X11_PLAYER=1` for the fallback player.
 
 ## Staging, verifying and releasing
 
 1. Copy the installed image to a new staging folder and apply only the changed files. `WS/work/claude/release/local14/release.py` is the latest worked example (bridge plus player-ui files; the upscaling release, since withdrawn; `local15/release.py` beside it repackages an unchanged image), after Codex's `WS/work/hdr/global-fullscreen/release.py` (local13, Kotlin classes); it builds on `WS/work/hdr/main-lab/install/release.py`, which holds the tree-signature, JAR-diff, `.deb` verification and atomic exchange/rollback logic. Each of those scripts hard-codes one version and baseline, so write a new one per release rather than rerunning an old one.
 2. Verify the visible behaviour in the isolated GUI session (below) against the staged image.
-3. Package with a new Debian version (`0.1.36~alpha+localN`; local15 is the latest published).
+3. Package with a new Debian version (`<upstream version>~alpha+localN`; `0.1.36~alpha+local15` is the latest published).
 4. Activate the image for the user only after Nuvio is closed, keeping a rollback copy.
 
 **`python3 arm64/package_deb.py ready-image …` (and `WS/work/package/bundle.py deb-from-image`, which calls it) publishes a GitHub release automatically.** It also tags a snapshot of the working tree. Never run it, activate a new image, or restart the user's running Nuvio without the user's go-ahead.
