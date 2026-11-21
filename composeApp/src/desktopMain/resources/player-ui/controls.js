@@ -1019,6 +1019,30 @@ const pictureModal = document.getElementById("pictureModal");
 const pictureWindow = document.getElementById("pictureWindow");
 const pictureRanges = Array.from(pictureModal.querySelectorAll("[data-picture-field]"));
 const pictureTones = Array.from(pictureModal.querySelectorAll("[data-tone]"));
+const pictureUpscales = Array.from(pictureModal.querySelectorAll("[data-upscale]"));
+const pictureUpscaleNames = ["Off", "Fast", "Quality"];
+
+// The player may run a lighter upscaler than the one chosen, or none, when the
+// video is too demanding; say which, and why, under the buttons.
+const pictureUpscaleStatusText = caps => {
+  const chosen = pictureUpscaleNames[caps.upscale] || "";
+  const size = (width, height) => width > 0 && height > 0 ? `${width}×${height}` : "";
+  switch (caps.upscaleState) {
+    case "active": {
+      const from = size(caps.videoWidth, caps.videoHeight);
+      const to = size(caps.outputWidth, caps.outputHeight);
+      return from && to ? `Upscaling ${from} to ${to}.` : "Upscaling this video.";
+    }
+    case "limited":
+      return `Using ${pictureUpscaleNames[caps.upscaleTier]} for this video. ${chosen} is too heavy at its resolution and frame rate.`;
+    case "idle":
+      return "Not needed: this video is already close to the size it is shown at.";
+    case "paused":
+      return "Off for this video. Its resolution and frame rate are too high to upscale smoothly.";
+    default:
+      return "";
+  }
+};
 let pictureCapabilities = null;
 let pictureDrag = null;
 
@@ -1049,6 +1073,17 @@ const renderPicturePanel = () => {
     const pressed = String(Number(button.dataset.tone) === Number(caps.toneMapping ?? 0));
     if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
   });
+  const upscaleFieldset = document.getElementById("pictureUpscale");
+  const upscaleKnown = Number.isInteger(caps.upscale);
+  if (upscaleFieldset.hidden === upscaleKnown) upscaleFieldset.hidden = !upscaleKnown;
+  pictureUpscales.forEach(button => {
+    const pressed = String(Number(button.dataset.upscale) === Number(caps.upscale ?? 0));
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+  });
+  const upscaleStatus = document.getElementById("pictureUpscaleStatus");
+  const upscaleText = pictureUpscaleStatusText(caps);
+  if (upscaleStatus.textContent !== upscaleText) upscaleStatus.textContent = upscaleText;
+  if (upscaleStatus.hidden !== !upscaleText) upscaleStatus.hidden = !upscaleText;
   pictureRanges.forEach(range => {
     if (range === pictureDrag) return;
     const value = String(caps[range.dataset.pictureField] ?? 0);
@@ -3356,6 +3391,9 @@ pictureWindow.addEventListener("click", () => {
 });
 pictureTones.forEach(button => button.addEventListener("click", () => {
   send("pictureToneMapping", Number(button.dataset.tone));
+}));
+pictureUpscales.forEach(button => button.addEventListener("click", () => {
+  send("pictureUpscale", Number(button.dataset.upscale));
 }));
 pictureRanges.forEach(range => {
   const field = range.dataset.pictureField;

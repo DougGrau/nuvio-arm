@@ -309,6 +309,15 @@
                 <button class="panel-button" type="button" data-tone="3">Reinhard</button>
               </div>
             </fieldset>
+            <fieldset class="picture-tone" id="pictureUpscale">
+              <legend>AI upscaling</legend>
+              <div class="picture-tone-options">
+                <button class="panel-button" type="button" data-upscale="0">Off</button>
+                <button class="panel-button" type="button" data-upscale="1">Fast</button>
+                <button class="panel-button" type="button" data-upscale="2">Quality</button>
+              </div>
+              <p id="pictureUpscaleStatus" role="status" hidden></p>
+            </fieldset>
             <label class="picture-adjustment">
               <span>Brightness</span><output for="picture-brightness">0</output>
               <input type="range" id="picture-brightness" data-picture-field="brightness" min="-100" max="100" step="1" value="0">

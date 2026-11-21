@@ -1,13 +1,13 @@
 # Nuvio ARM releases
 
-This private project contains the customized Nuvio Desktop source for Ubuntu ARM64. It includes the native Wayland HDR player, GPU Home renderer, playback controls, chapter and cursor fixes, the local11 title-bar clipping fix, the local12 playback-control sizing correction, and the local13 F-key fullscreen shortcut improvements. The upstream source revision is `NuvioMedia/NuvioDesktop@fca444b96ea03251fb21dc46ac5de035d3358806`.
+This private project contains the customized Nuvio Desktop source for Ubuntu ARM64. It includes the native Wayland HDR player, GPU Home renderer, playback controls, chapter and cursor fixes, the local11 title-bar clipping fix, the local12 playback-control sizing correction, the local13 F-key fullscreen shortcut improvements, and the local14 AI upscaling setting in the Picture panel. The upstream source revision is `NuvioMedia/NuvioDesktop@fca444b96ea03251fb21dc46ac5de035d3358806`.
 
 ## Build and publish an installer
 
 Package a prepared application image with its next Debian version. The image must contain `bin/nuvio-iris`, the application JAR and native libraries, JBR runtime, and the selected Rose Gold icon.
 
 ```sh
-python3 arm64/package_deb.py ready-image /path/to/Nuvio '0.1.36~alpha+local14'
+python3 arm64/package_deb.py ready-image /path/to/Nuvio '0.1.36~alpha+local15'
 ```
 
 The default output directory is `outputs/`. Use `--output-dir` to select another directory. The existing laptop command `python3 work/package/bundle.py deb-from-image APPDIR VERSION` delegates to this same builder, including the local release scripts that already call it.
