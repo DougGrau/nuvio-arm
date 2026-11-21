@@ -2214,7 +2214,6 @@ button:disabled {
 }
 #pictureWindowHint, #pictureWindowFailure { margin: -12px 0 0; line-height: 1.4; }
 #pictureWindowHint { color: var(--theme-text-secondary); font-size: .9em; }
-#pictureUpscaleStatus { margin: 8px 0 0; line-height: 1.4; color: var(--theme-text-secondary); font-size: .9em; }
 .picture-signals { margin: 0; display: grid; gap: 8px; }
 .picture-signals > div, .picture-adjustment {
   display: grid;

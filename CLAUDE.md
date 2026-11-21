@@ -35,9 +35,9 @@ There is no working full Gradle build of the shipped image. The image is the ups
 
 ## Staging, verifying and releasing
 
-1. Copy the installed image to a new staging folder and apply only the changed files. `WS/work/claude/release/local14/release.py` is the latest worked example (bridge plus player-ui files), after Codex's `WS/work/hdr/global-fullscreen/release.py` (local13, Kotlin classes); it builds on `WS/work/hdr/main-lab/install/release.py`, which holds the tree-signature, JAR-diff, `.deb` verification and atomic exchange/rollback logic. Each of those scripts hard-codes one version and baseline, so write a new one per release rather than rerunning an old one.
+1. Copy the installed image to a new staging folder and apply only the changed files. `WS/work/claude/release/local14/release.py` is the latest worked example (bridge plus player-ui files; the upscaling release, since withdrawn; `local15/release.py` beside it repackages an unchanged image), after Codex's `WS/work/hdr/global-fullscreen/release.py` (local13, Kotlin classes); it builds on `WS/work/hdr/main-lab/install/release.py`, which holds the tree-signature, JAR-diff, `.deb` verification and atomic exchange/rollback logic. Each of those scripts hard-codes one version and baseline, so write a new one per release rather than rerunning an old one.
 2. Verify the visible behaviour in the isolated GUI session (below) against the staged image.
-3. Package with a new Debian version (`0.1.36~alpha+localN`; local13 is the latest).
+3. Package with a new Debian version (`0.1.36~alpha+localN`; local15 is the latest published).
 4. Activate the image for the user only after Nuvio is closed, keeping a rollback copy.
 
 **`python3 arm64/package_deb.py ready-image …` (and `WS/work/package/bundle.py deb-from-image`, which calls it) publishes a GitHub release automatically.** It also tags a snapshot of the working tree. Never run it, activate a new image, or restart the user's running Nuvio without the user's go-ahead.
@@ -52,7 +52,7 @@ printf 'wait 12\nkey 0xffeb\nwait 2\nshot home\nclose\n' | WS/work/claude/gui/ru
 
 Commands: `wait N`, `shot NAME`, `health NAME`, `click X Y`, `move X Y`, `key 0xKEYSYM`, `keydown`/`keyup`, `waitpixel X Y MIN`, `waithealth`, `close`. Coordinates are screenshot pixels (3680×2300), not logical ones. A fresh session opens in the GNOME overview, so send Super (`0xffeb`) once after the app is up, then `move 1500 700` so the pointer is off the sidebar. `health NAME` saves the player's health report (needs playback started; it refreshes every 10 s).
 
-`WS/work/claude/gui/live.sh start LABEL [IMAGE_DIR]`, `live.sh do` and `live.sh stop` run the same session interactively: look at a screenshot, then send more commands. To reach playback: `waitpixel 400 1495 200`, `click 400 1495` (View Details), `waitpixel 600 1535 200`, `click 600 1535` (Play), `wait 2`, `click 2200 630` (stream), `waithealth`. `click 3364 236` opens the Picture panel; it closes itself when the pointer is idle, so keep moving the pointer during long waits. `QA_VIDEO=/path/clip.mkv` serves another test clip and `QA_UPSCALE=N` preselects the upscaling level.
+`WS/work/claude/gui/live.sh start LABEL [IMAGE_DIR]`, `live.sh do` and `live.sh stop` run the same session interactively: look at a screenshot, then send more commands. To reach playback: `waitpixel 400 1495 200`, `click 400 1495` (View Details), `waitpixel 600 1535 200`, `click 600 1535` (Play), `wait 2`, `click 2200 630` (stream), `waithealth`. `click 3364 236` opens the Picture panel; it closes itself when the pointer is idle, so keep moving the pointer during long waits. `QA_VIDEO=/path/clip.mkv` serves another test clip.
 
 The headless session cannot prove real HDR output or real-display smoothness; those need the user's own display. Its frame-miss counts are pessimistic (a larger virtual screen, recorded continuously) and 1080p at 60 fps drops frames there even with no shader.
 
@@ -64,4 +64,4 @@ The headless session cannot prove real HDR output or real-display smoothness; th
 - The playback HUD runs on its own private display, separate from the main window's GTK scaling. Do not force `GDK_SCALE=1` globally.
 - Control sizing uses the **default screen's DPI** to match WebKit's page zoom. Using the private HUD screen's DPI makes the controls too small.
 - F toggles fullscreen on Home, details and playback. Typing `f` in a text field still types, and holding F toggles only once.
-- AI upscaling (Picture panel: Off, Fast, Quality) loads an FSRCNNX shader through mpv's `glsl-shaders`. The main player renders through mpv's OpenGL render API, so only fragment shaders may be added: ArtCNN's compute shader aborted the player there. The bridge lowers the level by itself when the video's resolution and frame rate leave too little GPU time (`upscaleTierFor`), and the choice persists in `nuvio_picture.properties`. See `composeApp/src/desktopMain/native/linux/shaders/README.md`.
+- Do not add upscaling shaders back without the user asking. A Picture panel "AI upscaling" setting (FSRCNNX through mpv's `glsl-shaders`) shipped in local14 and was removed in local15 at the user's request because it did not work correctly on the real display. If it is ever revisited: the main player renders through mpv's OpenGL render API, where ArtCNN's compute shader aborted the player.

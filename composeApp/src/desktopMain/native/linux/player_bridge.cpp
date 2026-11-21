@@ -55,12 +55,6 @@ static bool nuvioDebug() {
 #define NUVIO_ERR(...) do { fprintf(stderr, "[nuvio-bridge %8ld] ", (long)(g_get_monotonic_time() / 1000)); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } while (0)
 #define NUVIO_LOG(...) do { if (nuvioDebug()) { NUVIO_ERR(__VA_ARGS__); } } while (0)
 
-// Upscaling shaders embedded by shaders.S (see shaders/README.md).
-extern "C" {
-extern const unsigned char nuvio_shader_fsrcnnx8[], nuvio_shader_fsrcnnx8_end[];
-extern const unsigned char nuvio_shader_fsrcnnx16[], nuvio_shader_fsrcnnx16_end[];
-}
-
 namespace {
 
 JavaVM *gVm = nullptr;
@@ -69,7 +63,6 @@ constexpr uint64_t kUiTrackChange = 1;
 constexpr uint64_t kUiPictureChange = 3;
 constexpr uint64_t kIrisHevcPreload = 2;
 constexpr uint64_t kRestoreHdrPlayback = 4;
-constexpr uint64_t kUpscaleInputChange = 5;
 
 // The GTK tick also drives input, layout and fades. Limit just the expensive
 // full-window WebKit readback. A 2880x1800 BGRA snapshot is almost 20 MiB.
@@ -184,8 +177,6 @@ struct Player {
     // also what restores the page after a web-process crash/reload.
     std::string pendingControlsJson;
     std::atomic<bool> uiPictureDirty{true};
-    std::atomic<int> upscaleMode{0};  // the Picture panel's choice: 0 off, 1 fast, 2 quality
-    std::atomic<int> upscaleTier{-1}; // the shader currently loaded; -1 before the first evaluation
     std::string uiPictureJson;
     bool lastHdrWindowFailed = false;
     bool lastHdrWindowActive = false;
@@ -851,143 +842,6 @@ bool handlePictureMessage(mpv_handle *mpv, const char *type, double value) {
     return true;
 }
 
-// AI upscaling: neural-network luma doublers that run in mpv's renderer.
-// The Picture panel's choice is a ceiling. A lighter shader, or none, is loaded
-// when the video's resolution and frame rate would not leave the GPU enough time
-// per frame. Each shader also skips itself unless the video is being enlarged.
-// Only fragment shaders belong here: the main player renders through OpenGL, where
-// a compute shader written for Vulkan (ArtCNN) fails to compile and aborts playback.
-struct UpscaleShader {
-    const char *file;
-    const unsigned char *begin, *end;
-    double msPerMegapixel; // GPU time per source megapixel, measured on the Adreno X1-85 (OpenGL, GPU busy)
-};
-const UpscaleShader kUpscaleShaders[] = {
-    {"FSRCNNX_x2_8-0-4-1.glsl", nuvio_shader_fsrcnnx8, nuvio_shader_fsrcnnx8_end, 2.7},
-    {"FSRCNNX_x2_16-0-4-1.glsl", nuvio_shader_fsrcnnx16, nuvio_shader_fsrcnnx16_end, 13.0},
-};
-constexpr int kUpscaleModes = sizeof kUpscaleShaders / sizeof *kUpscaleShaders;
-constexpr double kUpscaleBaseMs = 4.5;     // render time of a frame without a shader
-// Rendering may use this share of each frame interval. In testing, a shader that took
-// three quarters of the interval (Quality on 1080p at 24 fps) more than doubled missed frames.
-constexpr double kUpscaleFrameShare = 0.6;
-
-std::string upscaleSettingPath() {
-    return std::string(g_get_user_config_dir()) + "/nuvio/nuvio_picture.properties";
-}
-
-int loadUpscaleMode() {
-    gchar *text = nullptr;
-    int mode = 0;
-    if (g_file_get_contents(upscaleSettingPath().c_str(), &text, nullptr, nullptr) && text) {
-        for (const char *line = text; line && *line;) {
-            if (strncmp(line, "upscale=", 8) == 0) mode = atoi(line + 8);
-            line = strchr(line, '\n');
-            if (line) ++line;
-        }
-    }
-    g_free(text);
-    return mode >= 0 && mode <= kUpscaleModes ? mode : 0;
-}
-
-void saveUpscaleMode(int mode) {
-    const std::string path = upscaleSettingPath();
-    if (g_mkdir_with_parents(path.substr(0, path.rfind('/')).c_str(), 0700) != 0) return;
-    const std::string text = "upscale=" + std::to_string(mode) + "\n";
-    g_file_set_contents(path.c_str(), text.c_str(), static_cast<gssize>(text.size()), nullptr);
-}
-
-// mpv loads shaders from files. Keep a private, current copy of the one in use.
-std::string upscaleShaderPath(const UpscaleShader &shader) {
-    const std::string directory = std::string(g_get_user_cache_dir()) + "/nuvio/shaders";
-    if (g_mkdir_with_parents(directory.c_str(), 0700) != 0) return {};
-    const std::string path = directory + "/" + shader.file;
-    const gsize size = static_cast<gsize>(shader.end - shader.begin);
-    gchar *existing = nullptr;
-    gsize length = 0;
-    const bool current = g_file_get_contents(path.c_str(), &existing, &length, nullptr) &&
-        length == size && memcmp(existing, shader.begin, size) == 0;
-    g_free(existing);
-    if (!current && !g_file_set_contents(path.c_str(), reinterpret_cast<const gchar *>(shader.begin),
-                                         static_cast<gssize>(size), nullptr))
-        return {};
-    return path;
-}
-
-int upscaleTierFor(mpv_handle *mpv, int mode) {
-    if (mode <= 0) return 0;
-    if (g_getenv("NUVIO_UPSCALE_NO_LIMIT")) return mode; // diagnostics: measure a tier as chosen
-    const double megapixels = static_cast<double>(mpvGetInt(mpv, "video-params/w")) *
-        static_cast<double>(mpvGetInt(mpv, "video-params/h")) / 1e6;
-    if (megapixels <= 0) return mode; // not decoded yet; evaluated again when the size arrives
-    double fps = mpvGetDouble(mpv, "container-fps");
-    if (!std::isfinite(fps) || fps < 1) fps = 24;
-    const double budget = 1000.0 / std::min(fps, 240.0) * kUpscaleFrameShare - kUpscaleBaseMs;
-    for (int tier = mode; tier >= 1; --tier)
-        if (kUpscaleShaders[tier - 1].msPerMegapixel * megapixels <= budget) return tier;
-    return 0;
-}
-
-void applyUpscale(Player *player) {
-    int tier = upscaleTierFor(player->mpv, player->upscaleMode.load());
-    std::string path;
-    if (tier > 0) {
-        path = upscaleShaderPath(kUpscaleShaders[tier - 1]);
-        if (path.empty()) tier = 0;
-    }
-    if (player->upscaleTier.exchange(tier) == tier) return;
-    // A one-entry list, passed as a node so that no character of the path is a separator.
-    mpv_node item{};
-    item.format = MPV_FORMAT_STRING;
-    item.u.string = const_cast<char *>(path.c_str());
-    mpv_node_list list{};
-    list.num = tier > 0 ? 1 : 0;
-    list.values = &item;
-    mpv_node shaders{};
-    shaders.format = MPV_FORMAT_NODE_ARRAY;
-    shaders.u.list = &list;
-    if (mpv_set_property(player->mpv, "glsl-shaders", MPV_FORMAT_NODE, &shaders) < 0) {
-        NUVIO_ERR("could not %s the upscaling shader", tier > 0 ? "load" : "clear");
-        player->upscaleTier.store(0);
-    }
-    NUVIO_LOG("upscaling: mode %d, shader %s", player->upscaleMode.load(),
-              tier > 0 ? kUpscaleShaders[tier - 1].file : "none");
-    player->uiPictureDirty.store(true);
-}
-
-bool handleUpscaleMessage(Player *player, const char *type, double value) {
-    if (!type || strcmp(type, "pictureUpscale") != 0) return false;
-    if (!std::isfinite(value) || value < 0 || value > kUpscaleModes || value != std::floor(value)) return true;
-    const int mode = static_cast<int>(value);
-    if (player->upscaleMode.exchange(mode) != mode) saveUpscaleMode(mode);
-    applyUpscale(player);
-    player->uiPictureDirty.store(true);
-    return true;
-}
-
-// Sum of mpv's average GPU pass times for a newly rendered frame, or -1 if unknown.
-double freshRenderMs(mpv_handle *mpv) {
-    mpv_node node{};
-    if (mpv_get_property(mpv, "vo-passes", MPV_FORMAT_NODE, &node) < 0) return -1;
-    double total = -1;
-    if (node.format == MPV_FORMAT_NODE_MAP) {
-        for (int i = 0; i < node.u.list->num; ++i) {
-            const mpv_node &passes = node.u.list->values[i];
-            if (strcmp(node.u.list->keys[i], "fresh") != 0 || passes.format != MPV_FORMAT_NODE_ARRAY) continue;
-            total = 0;
-            for (int j = 0; j < passes.u.list->num; ++j) {
-                const mpv_node &pass = passes.u.list->values[j];
-                if (pass.format != MPV_FORMAT_NODE_MAP) continue;
-                for (int k = 0; k < pass.u.list->num; ++k)
-                    if (strcmp(pass.u.list->keys[k], "avg") == 0 && pass.u.list->values[k].format == MPV_FORMAT_INT64)
-                        total += static_cast<double>(pass.u.list->values[k].u.int64) / 1e6;
-            }
-        }
-    }
-    mpv_free_node_contents(&node);
-    return total;
-}
-
 std::string mpvGetStr(mpv_handle *mpv, const std::string &name);
 
 // Some containers expose the transfer function only after the decoder starts.
@@ -1222,9 +1076,8 @@ void onPlayerMessage(WebKitUserContentManager *, WebKitJavascriptResult *js, gpo
         if (strcmp(type, "controlsReady") == 0) flushControlsJson(player);
     }
     JNIEnv *env = attachGtkThread();
-    const double pictureValue = valV && jsc_value_is_number(valV) ? value : NAN;
-    const bool pictureHandled = handleUpscaleMessage(player, type, pictureValue) ||
-        handlePictureMessage(player->mpv, type, pictureValue);
+    const bool pictureHandled = handlePictureMessage(player->mpv, type,
+        valV && jsc_value_is_number(valV) ? value : NAN);
     if (env && type && !pictureHandled) {
         jstring jtype = env->NewStringUTF(type);
         env->CallVoidMethod(player->eventSink, player->eventMethod, jtype, (jdouble)value);
@@ -1803,7 +1656,7 @@ const char *pictureSignal(const std::string &transfer) {
     return "unknown";
 }
 
-std::string pictureCapabilities(mpv_handle *mpv, bool available, bool active, bool failed, bool mainWayland, bool mainHdr, bool presented, int upscaleMode, int upscaleTier) {
+std::string pictureCapabilities(mpv_handle *mpv, bool available, bool active, bool failed, bool mainWayland, bool mainHdr, bool presented) {
     const char *source = pictureSignal(mpvGetStr(mpv, "video-params/gamma"));
     auto target = enumeratedMpvProperty(mpv, "video-target-params/gamma", {"pq", "hlg", "bt.1886",
         "srgb", "gamma1.8", "gamma2.0", "gamma2.2", "gamma2.4", "gamma2.6", "gamma2.8"});
@@ -1832,24 +1685,6 @@ std::string pictureCapabilities(mpv_handle *mpv, bool available, bool active, bo
         + ",mainWayland:" + (mainWayland ? "true" : "false") + ",hdrWindowActive:" + (active ? "true" : "false")
         + ",hdrWindowFailed:" + (failed ? "true" : "false")
         + ",toneMapping:" + std::to_string(mappingIndex);
-    // Mirrors the shaders' own condition: they run only when the picture is enlarged by more than 1.3.
-    const int64_t videoWidth = mpvGetInt(mpv, "video-params/w"), videoHeight = mpvGetInt(mpv, "video-params/h");
-    const int64_t outputWidth = mpvGetInt(mpv, "osd-dimensions/w") - mpvGetInt(mpv, "osd-dimensions/ml") -
-        mpvGetInt(mpv, "osd-dimensions/mr");
-    const int64_t outputHeight = mpvGetInt(mpv, "osd-dimensions/h") - mpvGetInt(mpv, "osd-dimensions/mt") -
-        mpvGetInt(mpv, "osd-dimensions/mb");
-    const char *upscaleState = "off";
-    if (upscaleMode > 0) {
-        if (videoWidth > 0 && videoHeight > 0 && outputWidth > 0 && outputHeight > 0 &&
-            !(outputWidth > videoWidth * 1.3 && outputHeight > videoHeight * 1.3)) upscaleState = "idle";
-        else if (upscaleTier <= 0) upscaleState = "paused";
-        else upscaleState = upscaleTier < upscaleMode ? "limited" : "active";
-    }
-    json += ",upscale:" + std::to_string(upscaleMode) + ",upscaleTier:" + std::to_string(upscaleTier)
-        + ",upscaleState:'" + upscaleState + "',videoWidth:" + std::to_string(std::max<int64_t>(0, videoWidth))
-        + ",videoHeight:" + std::to_string(std::max<int64_t>(0, videoHeight))
-        + ",outputWidth:" + std::to_string(std::max<int64_t>(0, outputWidth))
-        + ",outputHeight:" + std::to_string(std::max<int64_t>(0, outputHeight));
     for (const char *property : {"brightness", "contrast", "saturation"}) {
         double value = mpvGetDouble(mpv, property);
         if (std::isfinite(value) && value >= -100 && value <= 100)
@@ -1921,8 +1756,7 @@ gboolean pushPlayerUpdate(gpointer data) {
     auto inlineState = inlineStatus(player);
     if (player->lastInlineHdr != inlineState.first || player->lastInlinePresent != inlineState.second || player->uiPictureDirty.exchange(false) || player->lastHdrWindowFailed != hdrWindowFailed ||
         player->lastHdrWindowActive != hdrWindowActive || player->lastHdrWindowAvailable != hdrWindowAvailable) {
-        player->uiPictureJson = pictureCapabilities(player->mpv, hdrWindowAvailable, hdrWindowActive, hdrWindowFailed, bool(player->inlineHost), inlineState.first, inlineState.second,
-            player->upscaleMode.load(), std::max(0, player->upscaleTier.load()));
+        player->uiPictureJson = pictureCapabilities(player->mpv, hdrWindowAvailable, hdrWindowActive, hdrWindowFailed, bool(player->inlineHost), inlineState.first, inlineState.second);
         player->lastInlineHdr=inlineState.first;
         player->lastInlinePresent=inlineState.second;
         player->lastHdrWindowFailed = hdrWindowFailed;
@@ -2611,12 +2445,6 @@ void writePlaybackHealth(Player* p) {
         if (mpv_get_property(mpv, key, MPV_FORMAT_INT64, &value) >= 0)
             sample += std::string(key) + "=" + std::to_string(value) + "\n";
     }
-    sample += "upscale-mode=" + std::to_string(p->upscaleMode.load()) + "\nupscale-tier=" +
-        std::to_string(std::max(0, p->upscaleTier.load())) + "\n";
-    if (const double renderMs = freshRenderMs(mpv); renderMs >= 0) {
-        char text[G_ASCII_DTOSTR_BUF_SIZE];
-        sample += std::string("render-ms=") + g_ascii_formatd(text, sizeof(text), "%.2f", renderMs) + "\n";
-    }
     int buffering;
     if (mpv_get_property(mpv, "paused-for-cache", MPV_FORMAT_FLAG, &buffering) >= 0)
         sample += buffering ? "paused-for-cache=true\n" : "paused-for-cache=false\n";
@@ -2696,10 +2524,6 @@ void runEventLoop(Player *player) {
             case MPV_EVENT_PROPERTY_CHANGE:
                 if(healthEnabled && event->reply_userdata==10 && mpvGetFlag(player->mpv,"eof-reached"))writePlaybackHealth(player);
                 if (event->reply_userdata == kUiTrackChange) player->uiTracksDirty.store(true);
-                if (event->reply_userdata == kUpscaleInputChange) {
-                    applyUpscale(player);
-                    player->uiPictureDirty.store(true);
-                }
                 if (event->reply_userdata == kUiPictureChange) {
                     player->uiPictureDirty.store(true);
                     const auto *property = static_cast<mpv_event_property *>(event->data);
@@ -2969,12 +2793,6 @@ JNIEXPORT jlong JNICALL NP(create)(
             "current-gpu-context", "current-vo", "tone-mapping", "brightness", "contrast", "saturation"}) {
         mpv_observe_property(player->mpv, kUiPictureChange, property, MPV_FORMAT_STRING);
     }
-    for (const char *property : {"osd-dimensions/w", "osd-dimensions/h"})
-        mpv_observe_property(player->mpv, kUiPictureChange, property, MPV_FORMAT_INT64);
-    for (const char *property : {"video-params/w", "video-params/h", "container-fps"})
-        mpv_observe_property(player->mpv, kUpscaleInputChange, property, MPV_FORMAT_STRING);
-    player->upscaleMode.store(loadUpscaleMode());
-    applyUpscale(player);
     if (player->hdrWindowAvailable)
         player->hdrWindowAvailable = mpv_hook_add(player->mpv, kRestoreHdrPlayback, "on_load", 0) >= 0;
     if (g_strcmp0(g_getenv("NUVIO_PLAYBACK_HEALTH"), "1")==0)

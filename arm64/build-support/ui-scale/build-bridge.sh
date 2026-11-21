@@ -14,7 +14,6 @@ cd "$output"
 for protocol in color viewport fractional presentation; do
     cc -fPIC -c "$native/$protocol.c" -o "$protocol.o"
 done
-cc -c -I"$native" "$native/shaders.S" -o shaders.o
 if [[ -n "${NUVIO_NATIVE_PREFIX:-}" ]]; then
     prefix=$(realpath "$NUVIO_NATIVE_PREFIX")
     read -ra cc_flags <<< "$(pkg-config --cflags glib-2.0 gdk-pixbuf-2.0 cairo pango libsoup-3.0)"
@@ -28,7 +27,7 @@ else
 fi
 c++ -std=c++17 -O2 -fPIC -shared -I"$jdk/include" -I"$jdk/include/linux" \
     "${cc_flags[@]}" "$native/player_bridge.cpp" "$native/video.cpp" \
-    color.o viewport.o fractional.o presentation.o shaders.o -o libplayer_bridge.so.tmp \
+    color.o viewport.o fractional.o presentation.o -o libplayer_bridge.so.tmp \
     -Wl,-rpath,'$ORIGIN' -Wl,-z,defs "${link_flags[@]}" -lpthread
 mv libplayer_bridge.so.tmp libplayer_bridge.so
 printf '%s\n' "$output/libplayer_bridge.so"
