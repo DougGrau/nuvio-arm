@@ -80,7 +80,7 @@ if ($LASTEXITCODE -ne 0 -or $runtimeOutput -notmatch 'os.arch\s*=\s*(aarch64|arm
     throw 'Bundled ARM64 JVM failed to start'
 }
 # The compiler may run in emulation; generated class files are architecture independent.
-& javac '--release' '17' '-d' $DiagnosticsDirectory (Join-Path $PSScriptRoot 'NativeSmoke.java')
+& javac '--release' '17' '-cp' (Join-Path $ApplicationRoot 'app/*') '-d' $DiagnosticsDirectory (Join-Path $PSScriptRoot 'NativeSmoke.java')
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile native-load smoke helper' }
 $native = Join-Path $ApplicationRoot 'app/resources/native/windows'
 $env:PATH = "$native;$(Join-Path $ApplicationRoot 'runtime/bin');$env:PATH"
@@ -92,7 +92,7 @@ foreach ($name in 'skiko-windows-arm64.dll', 'jnidispatch.dll') {
 }
 $nativeOutput = & $java '--enable-native-access=ALL-UNNAMED' '-cp' "$DiagnosticsDirectory;$(Join-Path $ApplicationRoot 'app/*')" 'NativeSmoke' @libraries 2>&1 | Out-String
 $nativeOutput | Set-Content (Join-Path $DiagnosticsDirectory 'native-loads.txt')
-if ($LASTEXITCODE -ne 0) { throw 'A bundled native DLL could not load in the ARM64 JVM' }
+if ($LASTEXITCODE -ne 0) { throw 'A bundled native DLL failed loading or its native API smoke test' }
 
 # Launch through the actual native launcher, with a disposable Windows user profile.
 $profileRoot = Join-Path $DiagnosticsDirectory 'profile'
@@ -136,6 +136,9 @@ try {
         source_commit = $manifest.source_commit
         architecture = 'arm64'
         native_loads = 'passed'
+        engine_version_api = 'passed'
+        quickjs_evaluation = 'passed'
+        local_pcm_decode_to_eof = 'passed'
         startup_window = $child.MainWindowTitle
         playback_tested = $false
         hdr_tested = $false

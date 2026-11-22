@@ -45,8 +45,9 @@ The build manifest explicitly records static-only validation.
 
 The optional `Windows ARM64 release smoke test` GitHub Actions workflow tests an
 already published archive on a Windows ARM64 runner. It verifies the archive,
-starts the bundled JVM, loads the native DLLs, opens the real launcher with a
-fresh profile and saves a startup screenshot. A successful smoke run still does
+starts the bundled JVM, loads the native DLLs, checks the engine API and QuickJS
+evaluation, decodes synthesized PCM audio through EOF with null outputs, opens
+the real launcher with a fresh profile and saves a startup screenshot. A successful smoke run still does
 not validate video playback, hardware decoding, fullscreen behavior or HDR on a
 real display. Consult the release notes and any linked smoke result for the
 specific archive; do not infer a runtime pass from the presence of the workflow.
@@ -134,6 +135,15 @@ The Windows source commit is recorded separately because the port was added
 after the Linux release. Identical retries reuse the verified assets; conflicting
 same-name bytes stop rather than replacing a published download. Application
 changes require a new version and a matching Linux release.
+
+The manual `Build, test and publish Windows ARM64` workflow performs the entire
+cross-build on Linux, tests the resulting archive on `windows-11-arm`, and only
+then uploads that exact archive alongside the existing Linux release. Only its
+publication job has `contents: write`; build and test jobs have read-only access.
+Use its `version` input to select the already-published Linux release. Build
+artifacts and Windows diagnostic evidence are retained on the workflow run.
+The checkout must include the committed build scripts; no upstream release is
+created or modified. The repository's Actions setting must be enabled to run it.
 
 The optional smoke workflow accepts the Windows ZIP's numeric release asset ID,
 exact version and SHA-256. It is manual, has read-only repository permissions,
