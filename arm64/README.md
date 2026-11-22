@@ -36,4 +36,10 @@ The current release combines a prepared upstream application image with locally 
 
 The small `composeApp/libs/release-client-config.jar` contains the twelve public configuration classes from the original upstream release. Its extraction script verifies the original application JAR. [Configuration provenance](build-support/release-client-config.json)
 
-The upstream GitHub Actions workflows remain in source for reference. Actions are disabled in this private repository because the inherited publishing jobs target upstream Android, iOS and desktop release infrastructure. The ARM release uploader runs through the local package command.
+The upstream GitHub Actions workflows remain in source for reference; their
+publishing jobs target upstream Android, iOS and desktop infrastructure and
+are not used for these private ARM releases. The Linux uploader runs through
+the local package command. The separate manual **Build, test and publish
+Windows ARM64** workflow builds the Windows package, checks it on a Windows
+ARM64 runner, and adds it to the matching existing Linux release. It must be
+explicitly dispatched and needs GitHub Actions availability for the repository.
