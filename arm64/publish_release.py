@@ -148,17 +148,29 @@ def uploaded_asset(release_id, name):
 
 
 def upload_asset(release_id, path):
-    """Upload by release ID; percent-encoded Debian tags confuse gh release upload."""
-    content_types = {".zip": "application/zip", ".deb": "application/vnd.debian.binary-package",
-                     ".sha256": "text/plain"}
-    endpoint = (f"https://uploads.github.com/{API}/releases/{release_id}/assets"
-                f"?name={quote(path.name, safe='')}")
-    response = json.loads(run(["gh", "api", "--method", "POST", endpoint,
-                               "--header", "Content-Type: " + content_types.get(path.suffix, "application/octet-stream"),
-                               "--input", path]))
-    if response.get("state") != "uploaded":
+    """Resolve the exact release before gh uploads with its own host authentication."""
+    release = api(f"{API}/releases/{release_id}")
+    tag = release["tag_name"]
+    expected_url = f"https://api.github.com/{API}/releases/{release_id}"
+    # Some gh versions unescape percent-encoded tags before constructing the API
+    # request. Try the literal tag first, then preserve its percent characters.
+    # Verify both the tag AND release ID before allowing either form to upload.
+    for candidate in dict.fromkeys((tag, tag.replace("%", "%25"))):
+        try:
+            resolved = json.loads(run(["gh", "release", "view", candidate,
+                                       "--repo", REPOSITORY, "--json", "tagName,apiUrl"]))
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or "").lower()
+            if "release not found" in detail or "http 404" in detail:
+                continue
+            raise
+        if resolved.get("tagName") != tag or resolved.get("apiUrl") != expected_url:
+            continue
+        # Keep credential resolution and uploads.github.com authentication in gh.
+        # Omitting --clobber preserves existing immutable release assets.
+        run(["gh", "release", "upload", candidate, path, "--repo", REPOSITORY])
         return uploaded_asset(release_id, path.name)
-    return response
+    raise ValueError("GitHub CLI could not resolve the exact release for upload")
 
 
 def publish(artifact):

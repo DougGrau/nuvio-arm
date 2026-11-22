@@ -135,19 +135,23 @@ class PublishTests(unittest.TestCase):
                 return copy.deepcopy(release)
 
             def run(command):
-                self.assertEqual(command[:4], ["gh", "api", "--method", "POST"])
-                self.assertTrue(command[4].startswith("https://uploads.github.com/"))
-                self.assertIn("/releases/7/assets?name=", command[4])
-                self.assertNotIn("%7E", command[4])
+                if command[:3] == ["gh", "release", "view"]:
+                    if command[3] == release["tag_name"]:
+                        raise publisher.subprocess.CalledProcessError(1, command, stderr="release not found")
+                    self.assertEqual(command[3], release["tag_name"].replace("%", "%25"))
+                    return json.dumps({"tagName": release["tag_name"],
+                                       "apiUrl": f"https://api.github.com/{publisher.linux.API}/releases/7"})
+                self.assertEqual(command[:3], ["gh", "release", "upload"])
+                self.assertEqual(command[3], release["tag_name"].replace("%", "%25"))
                 self.assertNotIn("--clobber", command)
-                uploaded = Path(command[-1])
+                uploaded = Path(command[4])
                 asset = {
                     "id": len(release["assets"]) + 1, "name": uploaded.name,
                     "size": uploaded.stat().st_size, "state": "uploaded",
                     "digest": "sha256:" + publisher.linux.digest(uploaded),
                 }
                 release["assets"].append(asset)
-                return json.dumps(asset)
+                return ""
 
             with patch.object(publisher.linux, "api", side_effect=api), \
                  patch.object(publisher.linux, "run", side_effect=run), \
@@ -165,6 +169,30 @@ class PublishTests(unittest.TestCase):
                 publisher.publish(path)
                 self.assertEqual(len(release["assets"]), 4)
                 self.assertEqual(sum(payload is not None for _, payload in calls), patches_before)
+
+    def test_upload_refuses_a_cli_tag_resolving_to_another_release(self):
+        with patch.object(publisher.linux, "api", return_value=linux_release()), \
+             patch.object(publisher.linux, "run", return_value=json.dumps({
+                 "tagName": publisher.linux.tag_for(VERSION),
+                 "apiUrl": f"https://api.github.com/{publisher.linux.API}/releases/999",
+             })) as run:
+            with self.assertRaisesRegex(ValueError, "exact release"):
+                publisher.linux.upload_asset(7, Path("test.zip"))
+            self.assertTrue(all(call.args[0][:3] == ["gh", "release", "view"]
+                                for call in run.call_args_list))
+
+    def test_upload_uses_literal_tag_on_fixed_cli(self):
+        release = linux_release()
+        with patch.object(publisher.linux, "api", return_value=release), \
+             patch.object(publisher.linux, "uploaded_asset", return_value={"id": 42}) as uploaded, \
+             patch.object(publisher.linux, "run", side_effect=[json.dumps({
+                 "tagName": release["tag_name"],
+                 "apiUrl": f"https://api.github.com/{publisher.linux.API}/releases/7",
+             }), ""]) as run:
+            self.assertEqual(publisher.linux.upload_asset(7, Path("test.zip")), {"id": 42})
+            self.assertEqual(run.call_args_list[-1].args[0][:4],
+                             ["gh", "release", "upload", release["tag_name"]])
+            uploaded.assert_called_once_with(7, "test.zip")
 
     def test_unpushed_or_different_source_tree_stops_before_upload(self):
         with tempfile.TemporaryDirectory() as directory:
