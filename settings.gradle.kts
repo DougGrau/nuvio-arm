@@ -35,7 +35,11 @@ dependencyResolutionManagement {
 include(":composeApp")
 include(":androidApp")
 include(":desktopSentry")
-if (!System.getProperty("os.name").contains("win", ignoreCase = true)) {
+val desktopTarget = providers.gradleProperty("nuvio.desktop.target").orNull
+require(desktopTarget == null || desktopTarget == "windows-arm64") {
+    "Unsupported nuvio.desktop.target '$desktopTarget'. Use windows-arm64 or omit it for the host platform."
+}
+if (desktopTarget != "windows-arm64" && !System.getProperty("os.name").contains("win", ignoreCase = true)) {
     include(":composeMediaPlayer")
     project(":composeMediaPlayer").projectDir = file("vendor/compose-media-player/mediaplayer")
 }

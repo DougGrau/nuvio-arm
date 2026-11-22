@@ -1,0 +1,23 @@
+{
+  "java": {
+    "version": "Temurin 21.0.12.1+1 JRE",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jre_aarch64_windows_hotspot_21.0.12.1_1.zip",
+    "sha256": "e82cc17e0bf89a25b0b0ed106d072f2ea420587d0a6870534b71b1dce3ae28c3"
+  },
+  "mpv": {
+    "version": "2026-11-22-c2a42f414f",
+    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-11-22-c2a42f414f/mpv-dev-aarch64-20261122-git-c2a42f414f.7z",
+    "sha256": "c6e68c36ac79f86000f5e94fa9c926ee35c8adf6806bffd69cc9e364e63f5b19",
+    "source": "https://github.com/zhongfly/mpv-winbuild/tree/2026-11-22-c2a42f414f"
+  },
+  "llvm_mingw": {
+    "version": "20260407",
+    "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260407/llvm-mingw-20260407-ucrt-ubuntu-22.04-x86_64.tar.xz",
+    "sha256": "c39aeb4823bbc89ce2a40820964a114614a524c2cb7be1e3dafd16f780fa39b1"
+  },
+  "seven_zip": {
+    "version": "26.06",
+    "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz",
+    "sha256": "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e"
+  }
+}

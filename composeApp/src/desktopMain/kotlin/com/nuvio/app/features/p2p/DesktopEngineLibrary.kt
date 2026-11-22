@@ -31,11 +31,16 @@ internal object DesktopEngineLibrary {
         DesktopHostOs.UNKNOWN -> throw unsupportedPlatform()
     }
 
-    private fun requireSupportedArchitecture(platform: DesktopHostOs) {
+    internal fun requireSupportedArchitecture(
+        platform: DesktopHostOs,
+        architecture: String = System.getProperty("os.arch").orEmpty(),
+    ) {
         if (platform == DesktopHostOs.MACOS) return
-        val architecture = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
-        if (platform == DesktopHostOs.LINUX && architecture in setOf("aarch64", "arm64")) return
-        if (architecture !in setOf("amd64", "x86_64", "x64")) {
+        val normalizedArchitecture = architecture.lowercase(Locale.ROOT)
+        if (platform in setOf(DesktopHostOs.LINUX, DesktopHostOs.WINDOWS) &&
+            normalizedArchitecture in setOf("aarch64", "arm64")
+        ) return
+        if (normalizedArchitecture !in setOf("amd64", "x86_64", "x64")) {
             throw P2pStreamingException("P2P streaming is not available for $architecture")
         }
     }

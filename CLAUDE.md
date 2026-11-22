@@ -1,6 +1,6 @@
 # Nuvio ARM
 
-Private ARM64 Linux fork of Nuvio Desktop (Kotlin/Compose Desktop + a C++/JNI libmpv player) for a Yoga Slim 7x on Ubuntu, GNOME/Wayland, 3680×2300 at 200%. `origin` is `DougGrau/nuvio-arm` (private, `main`); `upstream` is `NuvioMedia/NuvioDesktop`. Read `arm64/README.md` and `arm64/build-support/README.md` before build or release work.
+Private ARM64 fork of Nuvio Desktop (Kotlin/Compose Desktop + a C++/JNI libmpv player), with Ubuntu Linux and Windows 11 packages. The original Linux target is a Yoga Slim 7x on Ubuntu, GNOME/Wayland, 3680×2300 at 200%. `origin` is `DougGrau/nuvio-arm` (private, `main`); `upstream` is `NuvioMedia/NuvioDesktop`. Read `arm64/README.md` and `arm64/build-support/README.md` before Linux build or release work. For Windows ARM64, read `arm64/windows/README.md`: its Gradle target and portable packager are independent of the Linux image-patching procedure below.
 
 ## Workspace layout
 

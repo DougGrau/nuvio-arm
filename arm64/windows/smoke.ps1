@@ -1,0 +1,148 @@
+# Runtime smoke test on a disposable Windows ARM64 machine; never changes a release.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$ApplicationRoot,
+    [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+    [Parameter(Mandatory = $true)][string]$DiagnosticsDirectory
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$ApplicationRoot = (Resolve-Path $ApplicationRoot).Path
+New-Item -ItemType Directory -Force $DiagnosticsDirectory | Out-Null
+$DiagnosticsDirectory = (Resolve-Path $DiagnosticsDirectory).Path
+$manifestPath = Join-Path $ApplicationRoot 'windows-arm64-build.json'
+$manifest = Get-Content -Raw $manifestPath | ConvertFrom-Json
+if ($manifest.schema_version -ne 1 -or $manifest.version -ne $ExpectedVersion -or
+    $manifest.platform -ne 'windows' -or $manifest.architecture -ne 'arm64') {
+    throw 'Unexpected Windows build manifest'
+}
+
+function Assert-Arm64PE([System.IO.Stream]$Stream, [string]$Name) {
+    $reader = [System.IO.BinaryReader]::new($Stream)
+    try {
+        if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Missing MZ header: $Name" }
+        $Stream.Position = 0x3C
+        $headerOffset = $reader.ReadUInt32()
+        $Stream.Position = $headerOffset
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xAA64) {
+            throw "Not an ARM64 PE executable: $Name"
+        }
+    } finally { $reader.Dispose() }
+}
+
+$files = @(Get-ChildItem $ApplicationRoot -Recurse -File | Where-Object FullName -ne $manifestPath)
+if ($files.Count -ne @($manifest.files.PSObject.Properties).Count) {
+    throw 'Payload file count differs from build manifest'
+}
+$nativeCount = 0
+foreach ($file in $files) {
+    $relative = [System.IO.Path]::GetRelativePath($ApplicationRoot, $file.FullName).Replace('\', '/')
+    $expected = $manifest.files.PSObject.Properties[$relative]
+    if ($null -eq $expected -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected.Value) {
+        throw "Payload hash mismatch: $relative"
+    }
+    if ($file.Extension -in '.exe', '.dll') {
+        Assert-Arm64PE ([System.IO.File]::OpenRead($file.FullName)) $relative
+        $nativeCount++
+    }
+}
+# Check embedded JNI binaries too, including Skiko, QuickJS and JNA.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$extracted = @{}
+foreach ($jar in Get-ChildItem (Join-Path $ApplicationRoot 'app') -Filter '*.jar') {
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
+    try {
+        foreach ($entry in $archive.Entries) {
+            # Universal dependency JARs retain inert binaries for other platforms.
+            # Check the exact Windows ARM64 resources selected by their loaders.
+            if ($entry.FullName -notmatch '(windows_aarch64/.*\.dll$|win32-aarch64/.*\.dll$|skiko-windows-arm64\.dll$)') { continue }
+            $memory = [System.IO.MemoryStream]::new()
+            $stream = $entry.Open()
+            try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
+            $memory.Position = 0
+            $bytes = $memory.ToArray()
+            Assert-Arm64PE $memory "$($jar.Name)!$($entry.FullName)"
+            $nativeCount++
+            if ($entry.Name -in 'skiko-windows-arm64.dll', 'jnidispatch.dll') {
+                $target = Join-Path $DiagnosticsDirectory $entry.Name
+                [System.IO.File]::WriteAllBytes($target, $bytes)
+                $extracted[$entry.Name] = $target
+            }
+        }
+    } finally { $archive.Dispose() }
+}
+"Verified payload hashes and $nativeCount ARM64 PE files" | Tee-Object -FilePath (Join-Path $DiagnosticsDirectory 'static-checks.txt')
+
+$java = Join-Path $ApplicationRoot 'runtime/bin/java.exe'
+$runtimeOutput = & $java '-XshowSettings:properties' '-version' 2>&1 | Out-String
+$runtimeOutput | Set-Content (Join-Path $DiagnosticsDirectory 'runtime.txt')
+if ($LASTEXITCODE -ne 0 -or $runtimeOutput -notmatch 'os.arch\s*=\s*(aarch64|arm64)') {
+    throw 'Bundled ARM64 JVM failed to start'
+}
+# The compiler may run in emulation; generated class files are architecture independent.
+& javac '--release' '17' '-d' $DiagnosticsDirectory (Join-Path $PSScriptRoot 'NativeSmoke.java')
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile native-load smoke helper' }
+$native = Join-Path $ApplicationRoot 'app/resources/native/windows'
+$env:PATH = "$native;$(Join-Path $ApplicationRoot 'runtime/bin');$env:PATH"
+$libraries = @('WebView2Loader.dll', 'vulkan-1.dll', 'libmpv-2.dll', 'player_bridge.dll', 'nuvio_engine.dll', 'libquickjs.dll') |
+    ForEach-Object { Join-Path $native $_ }
+foreach ($name in 'skiko-windows-arm64.dll', 'jnidispatch.dll') {
+    if (-not $extracted.ContainsKey($name)) { throw "Missing bundled JNI binary: $name" }
+    $libraries += $extracted[$name]
+}
+$nativeOutput = & $java '--enable-native-access=ALL-UNNAMED' '-cp' "$DiagnosticsDirectory;$(Join-Path $ApplicationRoot 'app/*')" 'NativeSmoke' @libraries 2>&1 | Out-String
+$nativeOutput | Set-Content (Join-Path $DiagnosticsDirectory 'native-loads.txt')
+if ($LASTEXITCODE -ne 0) { throw 'A bundled native DLL could not load in the ARM64 JVM' }
+
+# Launch through the actual native launcher, with a disposable Windows user profile.
+$profileRoot = Join-Path $DiagnosticsDirectory 'profile'
+$env:APPDATA = Join-Path $profileRoot 'AppData/Roaming'
+$env:LOCALAPPDATA = Join-Path $profileRoot 'AppData/Local'
+$env:USERPROFILE = $profileRoot
+New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+$env:JAVA_TOOL_OPTIONS = "-Duser.home=`"$profileRoot`""
+$child = $null
+try {
+    $launcher = Start-Process (Join-Path $ApplicationRoot 'Nuvio.exe') -WorkingDirectory $ApplicationRoot -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $windowSeen = $false
+    do {
+        Start-Sleep -Seconds 2
+        $javaProcess = Get-CimInstance Win32_Process -Filter "Name = 'javaw.exe'" |
+            Where-Object { $_.ParentProcessId -eq $launcher.Id -and $_.ExecutablePath -eq (Join-Path $ApplicationRoot 'runtime/bin/javaw.exe') } |
+            Select-Object -First 1
+        if ($null -ne $javaProcess) {
+            $child = Get-Process -Id $javaProcess.ProcessId -ErrorAction SilentlyContinue
+            if ($null -ne $child -and $child.MainWindowHandle -ne 0 -and $child.Responding -and $child.MainWindowTitle -like '*Nuvio*') {
+                $windowSeen = $true
+                break
+            }
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $windowSeen) { throw 'The native launcher did not create a responsive Nuvio window within 60 seconds' }
+    Start-Sleep -Seconds 8
+    $child.Refresh()
+    if ($child.HasExited -or -not $child.Responding) { throw 'Nuvio exited or stopped responding after opening its window' }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bounds.Size)
+        $bitmap.Save((Join-Path $DiagnosticsDirectory 'startup.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally { $graphics.Dispose(); $bitmap.Dispose() }
+    [ordered]@{
+        version = $manifest.version
+        source_commit = $manifest.source_commit
+        architecture = 'arm64'
+        native_loads = 'passed'
+        startup_window = $child.MainWindowTitle
+        playback_tested = $false
+        hdr_tested = $false
+    } | ConvertTo-Json | Set-Content (Join-Path $DiagnosticsDirectory 'result.json')
+} finally {
+    if ($null -ne $child -and -not $child.HasExited) {
+        [void]$child.CloseMainWindow()
+        if (-not $child.WaitForExit(5000)) { $child.Kill($true) }
+    }
+}

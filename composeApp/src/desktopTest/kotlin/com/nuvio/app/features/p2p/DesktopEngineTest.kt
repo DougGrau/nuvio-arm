@@ -9,6 +9,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -69,6 +70,22 @@ class DesktopEngineTest {
         assertEquals("libnuvio_engine.dylib", DesktopEngineLibrary.libraryName(DesktopHostOs.MACOS))
         assertEquals("nuvio_engine.dll", DesktopEngineLibrary.libraryName(DesktopHostOs.WINDOWS))
         assertEquals("libnuvio_engine.so", DesktopEngineLibrary.libraryName(DesktopHostOs.LINUX))
+    }
+
+    @Test
+    fun windowsArm64CanResolveTheNativeEngine() {
+        listOf("aarch64", "arm64", "ARM64").forEach { architecture ->
+            DesktopEngineLibrary.requireSupportedArchitecture(DesktopHostOs.WINDOWS, architecture)
+        }
+    }
+
+    @Test
+    fun unsupportedWindowsEngineArchitecturesAreRejected() {
+        listOf("x86", "i386", "riscv64").forEach { architecture ->
+            assertFailsWith<P2pStreamingException> {
+                DesktopEngineLibrary.requireSupportedArchitecture(DesktopHostOs.WINDOWS, architecture)
+            }
+        }
     }
 
     @Test

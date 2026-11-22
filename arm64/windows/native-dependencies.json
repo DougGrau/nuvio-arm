@@ -1,0 +1,41 @@
+{
+  "engine": {
+    "repository": "https://github.com/NuvioMedia/nuvio-engine.git",
+    "commit": "167f8541d2e07212a9cf7034b9ca4a0c3b6be4d3",
+    "version": "0.1.6",
+    "libtorrent_commit": "740a0b9aeabe00e762cc0efe4a0f27593db2550b",
+    "try_signal_commit": "105cce59972f925a33aa6b1c3109e4cd3caf583d",
+    "boost_version": "1.86.0",
+    "boost_sha256": "1bed88e40401b2cb7a1f76d4bab499e352fa4d0c5f31c0dbae64e24d34d7513b",
+    "openssl_version": "3.5.7",
+    "openssl_sha256": "a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8"
+  },
+  "quickjs": {
+    "repository": "https://github.com/dokar3/quickjs-kt.git",
+    "commit": "a081755bcdb18ee6afa7ffee25b8fa976f06d31f",
+    "version": "1.0.15",
+    "quickjs_commit": "04be246001599f5995fa2f2d8c91a0f198d3f34c",
+    "c_vector_commit": "774773d4cb1e66dd736e90e7f482d4f22af464c6",
+    "runtime_resource": "jni/windows_aarch64/libquickjs.dll"
+  },
+  "linux_x86_64_tools": [
+    {
+      "directory": "llvm-mingw-20260407",
+      "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260407/llvm-mingw-20260407-ucrt-ubuntu-22.04-x86_64.tar.xz",
+      "sha256": "c39aeb4823bbc89ce2a40820964a114614a524c2cb7be1e3dafd16f780fa39b1",
+      "executable": "bin/aarch64-w64-mingw32-clang"
+    },
+    {
+      "directory": "cmake-3.31.12",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-x86_64.tar.gz",
+      "sha256": "0dc2e9a6860f06bf10bd8fadc03e35d9eeb4df46e33763a7e480e987758f385c",
+      "executable": "bin/cmake"
+    },
+    {
+      "directory": "ninja-1.13.2",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+      "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6",
+      "executable": "ninja"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+name: Windows ARM64 release smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_id:
+        description: 'Existing Windows ZIP release asset ID in this repository'
+        type: string
+        required: true
+      version:
+        description: 'Exact build version from the archive manifest'
+        type: string
+        default: '0.1.38~alpha+local1'
+        required: true
+      sha256:
+        description: 'Expected SHA-256 of the Windows ZIP'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: x64
+      - name: Download and verify the exact private release archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ASSET_ID -notmatch '^[1-9][0-9]*$' -or $env:EXPECTED_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw 'Provide a numeric asset ID and a 64-character SHA-256'
+          }
+          $endpoint = "https://api.github.com/repos/$env:REPOSITORY/releases/assets/$env:ASSET_ID"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $asset = Invoke-RestMethod -Uri $endpoint -Headers $headers
+          if ($asset.name -notlike 'Nuvio-*-windows-arm64.zip' -or $asset.state -ne 'uploaded') {
+            throw 'Expected an uploaded Nuvio Windows ARM64 ZIP asset'
+          }
+          $headers.Accept = 'application/octet-stream'
+          $archive = Join-Path $env:RUNNER_TEMP 'nuvio-windows-arm64.zip'
+          Invoke-WebRequest -Uri $endpoint -Headers $headers -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) {
+            throw 'Downloaded archive SHA-256 does not match'
+          }
+          Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'nuvio-smoke')
+      - name: Verify native ARM64 libraries and launch the app
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          & ./arm64/windows/smoke.ps1 `
+            -ApplicationRoot (Join-Path $env:RUNNER_TEMP 'nuvio-smoke/Nuvio') `
+            -ExpectedVersion $env:EXPECTED_VERSION `
+            -DiagnosticsDirectory (Join-Path $env:RUNNER_TEMP 'nuvio-smoke-diagnostics')
+      - name: Retain startup evidence and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-smoke-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.txt
+            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.json
+            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.png
+          if-no-files-found: warn

@@ -54,7 +54,9 @@ import javax.swing.JComponent
 private val NuvioDesktopNativeBackground = AwtColor(0x0D, 0x0D, 0x0D)
 private const val MacosDarkAquaAppearance = "NSAppearanceNameDarkAqua"
 private val desktopWindowTitle =
-    if (DesktopHostOs.current == DesktopHostOs.LINUX && System.getProperty("os.arch") in setOf("aarch64", "arm64")) {
+    if (DesktopHostOs.current in setOf(DesktopHostOs.LINUX, DesktopHostOs.WINDOWS) &&
+        System.getProperty("os.arch").orEmpty().lowercase() in setOf("aarch64", "arm64")
+    ) {
         "Nuvio ARM - By Pugs"
     } else {
         "Nuvio"

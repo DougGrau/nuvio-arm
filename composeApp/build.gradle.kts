@@ -1,4 +1,5 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
@@ -579,6 +580,10 @@ val generateRuntimeConfigs = tasks.register<GenerateRuntimeConfigsTask>("generat
 
 val isMacHost = System.getProperty("os.name").contains("mac", ignoreCase = true)
 val isWindowsHost = System.getProperty("os.name").contains("win", ignoreCase = true)
+// Select application sources and runtime dependencies independently of the build host.
+// Native ARM64 DLLs are built and verified by arm64/windows before packaging.
+val isWindowsArm64Target = providers.gradleProperty("nuvio.desktop.target").orNull == "windows-arm64"
+val isWindowsTarget = isWindowsHost || isWindowsArm64Target
 val macosPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/macos/player_bridge.mm")
 val macosLibmpvHeaders = layout.projectDirectory.dir("src/desktopMain/native/macos/include")
 fun normalizedMacosArch(value: String): String =
@@ -972,7 +977,7 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
 }
 
 tasks.withType<Jar>().configureEach {
-    if (isWindowsHost && name == "desktopJar") {
+    if (isWindowsHost && !isWindowsArm64Target && name == "desktopJar") {
         dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
         from(windowsPlayerBridgeOutput) {
             into("native/windows")
@@ -984,8 +989,10 @@ tasks.withType<Jar>().configureEach {
             into("native/windows")
         }
     }
-    if (isLinuxHost && name == "desktopJar") {
+    if ((isLinuxHost || isWindowsArm64Target) && name == "desktopJar") {
         from(zipTree(layout.projectDirectory.file("libs/release-client-config.jar")))
+    }
+    if (isLinuxHost && !isWindowsArm64Target && name == "desktopJar") {
         dependsOn(buildLinuxPlayerBridge)
         from(linuxPlayerBridgeOutput) {
             into("native/linux")
@@ -1002,7 +1009,7 @@ tasks.matching { it.name == "prepareAppResources" }.configureEach {
     }
 }
 
-if (isWindowsHost) {
+if (isWindowsHost && !isWindowsArm64Target) {
     val desktopNativePlayerTasks = setOf(
         "run",
         "runRelease",
@@ -1186,7 +1193,7 @@ kotlin {
             kotlin.srcDir(fullPluginSourceDir)
             kotlin.srcDir(fullTrailerSourceDir)
             kotlin.srcDir(
-                if (isWindowsHost) {
+                if (isWindowsTarget) {
                     "src/windowsDesktopMain/kotlin"
                 } else {
                     "src/nonWindowsDesktopMain/kotlin"
@@ -1194,8 +1201,14 @@ kotlin {
             )
             resources.srcDir(desktopSentryResourceDir)
             dependencies {
-                implementation(compose.desktop.currentOs)
-                if (!isWindowsHost) {
+                if (isWindowsArm64Target) {
+                    implementation("org.jetbrains.compose.desktop:desktop-jvm-windows-arm64:${libs.versions.composeMultiplatform.get()}")
+                    // Skiko's API module constrains this runtime to the matching version.
+                    runtimeOnly("org.jetbrains.skiko:skiko-awt-runtime-windows-arm64")
+                } else {
+                    implementation(compose.desktop.currentOs)
+                }
+                if (!isWindowsTarget) {
                     implementation(project(":composeMediaPlayer"))
                 }
                 implementation(libs.kotlinx.coroutines.swing)
@@ -1274,6 +1287,36 @@ kotlin {
 
 tasks.withType<JavaCompile>().matching { it.name == "compileDesktopMainJava" }.configureEach {
     options.release.set(17)
+}
+
+if (isWindowsArm64Target) {
+    val windowsRuntimeClasspath = configurations.named("desktopRuntimeClasspath") {
+        // Compose's universal native JAR would also ship Linux/macOS/x64 binaries.
+        // The matching Windows ARM64 runtime above is the only Skiko native input.
+        exclude(group = "org.jetbrains.skiko", module = "skiko-awt-runtime-all")
+    }
+    val distinctRuntimeJarNames = providers.provider {
+        windowsRuntimeClasspath.get().incoming.artifacts.artifacts
+            .groupBy { it.file.name }
+            .filterValues { it.size > 1 }
+            .values.flatten()
+            .associate { artifact ->
+                val component = artifact.id.componentIdentifier as ModuleComponentIdentifier
+                artifact.file to "${component.group}-${artifact.file.name}"
+            }
+    }
+    tasks.register<Sync>("stageWindowsArm64App") {
+        group = "distribution"
+        description = "Stages Windows ARM64 application JARs for the portable packager."
+        dependsOn(tasks.named("desktopJar"))
+        from(tasks.named<Jar>("desktopJar").flatMap { it.archiveFile })
+        from(windowsRuntimeClasspath) {
+            // AndroidX and JetBrains publish some distinct modules with the same
+            // filename. Keep both, as Compose's standard packager does.
+            eachFile { distinctRuntimeJarNames.get()[file]?.let { name = it } }
+        }
+        into(layout.buildDirectory.dir("windows-arm64/app"))
+    }
 }
 
 tasks.matching {

@@ -147,6 +147,20 @@ def uploaded_asset(release_id, name):
     raise RuntimeError(f"GitHub has not confirmed the upload of {name}; retry publication")
 
 
+def upload_asset(release_id, path):
+    """Upload by release ID; percent-encoded Debian tags confuse gh release upload."""
+    content_types = {".zip": "application/zip", ".deb": "application/vnd.debian.binary-package",
+                     ".sha256": "text/plain"}
+    endpoint = (f"https://uploads.github.com/{API}/releases/{release_id}/assets"
+                f"?name={quote(path.name, safe='')}")
+    response = json.loads(run(["gh", "api", "--method", "POST", endpoint,
+                               "--header", "Content-Type: " + content_types.get(path.suffix, "application/octet-stream"),
+                               "--input", path]))
+    if response.get("state") != "uploaded":
+        return uploaded_asset(release_id, path.name)
+    return response
+
+
 def publish(artifact):
     info = metadata(artifact)
     version = info["Version"]
@@ -212,8 +226,7 @@ def publish(artifact):
                 if asset is None:
                     if not release["draft"]:
                         raise ValueError(f"Published release is missing {path.name}")
-                    run(["gh", "release", "upload", tag, path, "--repo", REPOSITORY])
-                    asset = uploaded_asset(release["id"], path.name)
+                    asset = upload_asset(release["id"], path)
                 verify_asset(asset, path)
             newest = is_newest(version, list_releases())
             if release["draft"]:

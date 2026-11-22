@@ -31,7 +31,12 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef __MINGW32__
+#include "mingw_callback.h"
+using nuvio::Callback;
+#else
 using Microsoft::WRL::Callback;
+#endif
 using Microsoft::WRL::ComPtr;
 
 extern "C" {

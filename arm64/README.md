@@ -1,5 +1,11 @@
 # Nuvio ARM releases
 
+Windows 11 ARM64 portable builds share the matching Linux release in this
+private repository. [Windows download, build and verification instructions](windows/README.md).
+The Windows package has its own recorded source commit and bundled ARM64 Java,
+Skiko, player, torrent and JavaScript runtimes. Adding it preserves the Linux
+installer, checksum and original release tag.
+
 This private project contains the customized Nuvio Desktop source for Ubuntu ARM64. It includes the native Wayland HDR player, GPU Home renderer, playback controls, chapter and cursor fixes, the local11 title-bar clipping fix, the local12 playback-control sizing correction, and the local13 F-key fullscreen shortcut improvements. Release local14 added an AI upscaling setting to the Picture panel; local15 removes it again and is otherwise the local13 application. The source is merged with upstream `0.1.38-alpha` (`NuvioMedia/NuvioDesktop@35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d`); releases up to local15 were based on `0.1.36-alpha` (`fca444b96ea03251fb21dc46ac5de035d3358806`).
 
 ## Build and publish an installer

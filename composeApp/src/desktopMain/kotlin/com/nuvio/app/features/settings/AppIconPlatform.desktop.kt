@@ -15,7 +15,18 @@ internal actual object AppIconPlatform {
     private const val selectedIconKey = "selected_icon"
     private const val selectedIconKeyKey = "selected_icon_key"
 
-    actual fun loadSelectedIconKey(): String? = store.getString(selectedIconKeyKey)
+    actual fun loadSelectedIconKey(): String? =
+        store.getString(selectedIconKeyKey)
+            ?: if (store.getString(selectedIconKey) == null &&
+                DesktopHostOs.current == DesktopHostOs.WINDOWS &&
+                System.getProperty("os.arch").orEmpty().lowercase() in setOf("aarch64", "arm64")
+            ) {
+                // Only choose the fork's default on a new profile; a saved
+                // selection, including Original, always takes precedence.
+                AppIconOption.ROSE_GOLD.key
+            } else {
+                null
+            }
 
     actual fun saveSelectedIconKey(key: String) = store.putString(selectedIconKeyKey, key)
 
