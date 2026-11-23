@@ -229,6 +229,20 @@ public final class WaylandPlayerHost extends ComponentAdapter
 
     private boolean mapped() { return last!=null && last.parent!=0 && owner!=null && canvas.isShowing(); }
 
+    /** Whether the player in this window owns the keyboard event. Called on the AWT event thread. */
+    public static boolean handlesKeyInWindow(KeyEvent event) {
+        for (WaylandPlayerHost host : hosts.values()) {
+            if (host.ownsKeyEvent(event)) return true;
+        }
+        return false;
+    }
+
+    private boolean ownsKeyEvent(KeyEvent event) {
+        if (!mapped()) return false;
+        Component source = event.getComponent();
+        return source != null && (source == owner || SwingUtilities.getWindowAncestor(source) == owner);
+    }
+
     @Override public void eventDispatched(AWTEvent event) {
         if (!(event instanceof MouseEvent e) || e.isConsumed() || !mapped()) return;
         Component source = e.getComponent();
@@ -273,9 +287,7 @@ public final class WaylandPlayerHost extends ComponentAdapter
     private static int buttonMask(int button) { return button>0 && button<31 ? 1 << button : 0; }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if(!mapped() || e.isConsumed() || e.getID()==KeyEvent.KEY_TYPED) return false;
-        Component source=e.getComponent();
-        if(source==null || (source!=owner && SwingUtilities.getWindowAncestor(source)!=owner)) return false;
+        if (e.isConsumed() || e.getID() == KeyEvent.KEY_TYPED || !ownsKeyEvent(e)) return false;
         // Preserve native OS/window shortcuts such as Alt+F4 and Alt+Tab and the desktop fullscreen shortcut.
         if(e.isAltDown() || e.isMetaDown() || e.getKeyCode()==KeyEvent.VK_F11) return false;
         int unicode=e.getKeyChar()==KeyEvent.CHAR_UNDEFINED ? 0 : e.getKeyChar();

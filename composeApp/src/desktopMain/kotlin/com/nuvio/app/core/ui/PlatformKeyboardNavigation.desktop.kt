@@ -17,6 +17,7 @@ import com.nuvio.app.controller.audio.ControllerSoundPlayer
 import com.nuvio.app.controller.audio.DesktopControllerSound
 import com.nuvio.app.features.player.PlayerCommand
 import com.nuvio.app.features.player.PlayerControllerBridge
+import com.nuvio.app.features.player.desktop.WaylandPlayerHost
 import java.awt.AWTEvent
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
@@ -208,6 +209,12 @@ actual fun PlatformKeyboardNavigationHost() {
     DisposableEffect(Unit) {
         val dispatcher = java.awt.KeyEventDispatcher { event: KeyEvent ->
             if (event.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+
+            // The Wayland controls need both Space events to distinguish a tap from hold-to-speed.
+            // Toggling on keydown here would leave them with just the release and a second toggle.
+            if (event.keyCode == KeyEvent.VK_SPACE && WaylandPlayerHost.handlesKeyInWindow(event)) {
+                return@KeyEventDispatcher false
+            }
 
             val isPlayerActive = ControllerManager.screenContext.value.screenType ==
                 ControllerScreenType.Player
