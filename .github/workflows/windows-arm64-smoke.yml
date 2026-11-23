@@ -22,17 +22,79 @@ permissions:
 
 jobs:
   smoke:
+    if: github.repository == 'DougGrau/nuvio-arm'
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          architecture: x64
+      # Native run steps respect repositories configured with allowed_actions: local_only.
+      - name: Fetch this repository's smoke sources at the workflow commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Expected an exact workflow source commit' }
+          $sourceRoot = Join-Path $env:RUNNER_TEMP 'nuvio-smoke-source'
+          New-Item -ItemType Directory -Force $sourceRoot | Out-Null
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          foreach ($name in 'smoke.ps1', 'NativeSmoke.java') {
+            $relative = "arm64/windows/$name"
+            $endpoint = "https://api.github.com/repos/$env:REPOSITORY/contents/${relative}?ref=$env:GITHUB_SHA"
+            $source = Invoke-RestMethod -Uri $endpoint -Headers $headers
+            if ($source.type -ne 'file' -or $source.encoding -ne 'base64' -or $source.path -ne $relative) {
+              throw "Unexpected source response for $relative"
+            }
+            [System.IO.File]::WriteAllBytes((Join-Path $sourceRoot $name), [Convert]::FromBase64String($source.content))
+          }
+          "NUVIO_SMOKE_SOURCE_DIR=$sourceRoot" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          "Smoke source commit: $env:GITHUB_SHA" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Select an installed Java compiler or fetch pinned ARM64 JDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = [System.Collections.Generic.List[string]]::new()
+          $onPath = Get-Command javac.exe -ErrorAction SilentlyContinue
+          if ($null -ne $onPath) { $candidates.Add($onPath.Source) }
+          foreach ($variable in Get-ChildItem Env: | Where-Object Name -Match '^JAVA_HOME($|_)') {
+            $candidate = Join-Path $variable.Value 'bin/javac.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidates.Add($candidate) }
+          }
+          $compiler = $null
+          $compilerVersion = $null
+          foreach ($candidate in $candidates | Select-Object -Unique) {
+            $version = & $candidate -version 2>&1 | Out-String
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -eq 0 -and $version -match '(?m)^javac\s+(\d+)' -and [int]$Matches[1] -ge 17) {
+              $compiler = $candidate
+              $compilerVersion = $version.Trim()
+              break
+            }
+          }
+          if ($null -eq $compiler) {
+            $url = 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.12.1_1.zip'
+            $expected = 'ccf2e51f527d542a70ba5794a600d3aac04b4e967950e227834c7566cb1bec7b'
+            $archive = Join-Path $env:RUNNER_TEMP 'nuvio-smoke-jdk.zip'
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Pinned JDK checksum mismatch' }
+            $jdkRoot = Join-Path $env:RUNNER_TEMP 'nuvio-smoke-jdk'
+            Expand-Archive -LiteralPath $archive -DestinationPath $jdkRoot
+            $compilers = @(Get-ChildItem $jdkRoot -Recurse -File -Filter javac.exe)
+            if ($compilers.Count -ne 1) { throw 'Unexpected pinned JDK archive layout' }
+            $compiler = $compilers[0].FullName
+            $version = & $compiler -version 2>&1 | Out-String
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0 -or $version -notmatch '(?m)^javac\s+21\.') { throw 'Pinned JDK compiler failed' }
+            $compilerVersion = $version.Trim()
+          }
+          # Compilation is architecture independent. Native checks run on the app's ARM64 JRE.
+          Split-Path -Parent $compiler | Add-Content -Path $env:GITHUB_PATH -Encoding utf8
+          Write-Output "Selected compiler: $compilerVersion"
+          "Compiler: $compilerVersion" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Download and verify the exact private release archive
         shell: pwsh
         env:
@@ -46,10 +108,17 @@ jobs:
             throw 'Provide a numeric asset ID and a 64-character SHA-256'
           }
           $endpoint = "https://api.github.com/repos/$env:REPOSITORY/releases/assets/$env:ASSET_ID"
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
           $asset = Invoke-RestMethod -Uri $endpoint -Headers $headers
           if ($asset.name -notlike 'Nuvio-*-windows-arm64.zip' -or $asset.state -ne 'uploaded') {
             throw 'Expected an uploaded Nuvio Windows ARM64 ZIP asset'
+          }
+          if ($asset.digest -and $asset.digest -ne "sha256:$env:EXPECTED_SHA256") {
+            throw 'GitHub asset digest does not match the requested SHA-256'
           }
           $headers.Accept = 'application/octet-stream'
           $archive = Join-Path $env:RUNNER_TEMP 'nuvio-windows-arm64.zip'
@@ -57,23 +126,49 @@ jobs:
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) {
             throw 'Downloaded archive SHA-256 does not match'
           }
-          Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'nuvio-smoke')
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'nuvio-smoke')
+          "Verified release asset: $($asset.name)" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          "SHA-256: $env:EXPECTED_SHA256" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Verify native ARM64 libraries and launch the app
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
         run: |
-          & ./arm64/windows/smoke.ps1 `
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:NUVIO_SMOKE_SOURCE_DIR 'smoke.ps1') `
             -ApplicationRoot (Join-Path $env:RUNNER_TEMP 'nuvio-smoke/Nuvio') `
             -ExpectedVersion $env:EXPECTED_VERSION `
             -DiagnosticsDirectory (Join-Path $env:RUNNER_TEMP 'nuvio-smoke-diagnostics')
-      - name: Retain startup evidence and diagnostics
+      - name: Record smoke results and selected diagnostics in the job log
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-arm64-smoke-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.txt
-            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.json
-            ${{ runner.temp }}/nuvio-smoke-diagnostics/*.png
-          if-no-files-found: warn
+        shell: pwsh
+        env:
+          SMOKE_JOB_STATUS: ${{ job.status }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'nuvio-smoke-diagnostics'
+          "`nWindows ARM64 smoke job status: $env:SMOKE_JOB_STATUS" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          # Restrict evidence to files produced by the helper, never profile/account files.
+          $names = @('static-checks.txt', 'runtime.txt', 'compiler.txt', 'native-loads.txt', 'result.json',
+                     'launcher-failure.txt', 'diagnostic-failure.txt', 'diagnostic-stdout.txt',
+                     'diagnostic-stderr.txt', 'gui-failure.json')
+          $paths = @($names | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+          if (Test-Path -LiteralPath $root -PathType Container) {
+            $paths += @(Get-ChildItem -LiteralPath $root -File -Filter 'hs_err_pid*.log' | Select-Object -ExpandProperty FullName)
+          }
+          foreach ($path in $paths) {
+            $name = Split-Path -Leaf $path
+            $content = Get-Content -LiteralPath $path -Raw
+            if ($content.Length -gt 65536) { $content = $content.Substring(0, 65536) + "`n[truncated]" }
+            Write-Output "::group::$name"
+            Write-Output $content
+            Write-Output '::endgroup::'
+            "`n### $name`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            '```text' | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            $content | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            '```' | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+          if (Test-Path -LiteralPath (Join-Path $root 'startup.png')) {
+            'A startup screenshot was captured on the temporary runner; this policy-compatible workflow retains text evidence only.' | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+          'These checks do not validate real-display video playback, hardware decoding or HDR.' | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8

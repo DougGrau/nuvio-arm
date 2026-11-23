@@ -7,6 +7,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Capture native output and check its exit code ourselves, including on hosts
+# that opt into PowerShell's native-command error preference.
+$PSNativeCommandUseErrorActionPreference = $false
 $ApplicationRoot = (Resolve-Path $ApplicationRoot).Path
 New-Item -ItemType Directory -Force $DiagnosticsDirectory | Out-Null
 $DiagnosticsDirectory = (Resolve-Path $DiagnosticsDirectory).Path
@@ -75,13 +78,16 @@ foreach ($jar in Get-ChildItem (Join-Path $ApplicationRoot 'app') -Filter '*.jar
 
 $java = Join-Path $ApplicationRoot 'runtime/bin/java.exe'
 $runtimeOutput = & $java '-XshowSettings:properties' '-version' 2>&1 | Out-String
+$runtimeExitCode = $LASTEXITCODE
 $runtimeOutput | Set-Content (Join-Path $DiagnosticsDirectory 'runtime.txt')
-if ($LASTEXITCODE -ne 0 -or $runtimeOutput -notmatch 'os.arch\s*=\s*(aarch64|arm64)') {
+if ($runtimeExitCode -ne 0 -or $runtimeOutput -notmatch 'os.arch\s*=\s*(aarch64|arm64)') {
     throw 'Bundled ARM64 JVM failed to start'
 }
 # The compiler may run in emulation; generated class files are architecture independent.
-& javac '--release' '17' '-cp' (Join-Path $ApplicationRoot 'app/*') '-d' $DiagnosticsDirectory (Join-Path $PSScriptRoot 'NativeSmoke.java')
-if ($LASTEXITCODE -ne 0) { throw 'Could not compile native-load smoke helper' }
+$compilerOutput = & javac '--release' '17' '-cp' (Join-Path $ApplicationRoot 'app/*') '-d' $DiagnosticsDirectory (Join-Path $PSScriptRoot 'NativeSmoke.java') 2>&1 | Out-String
+$compilerExitCode = $LASTEXITCODE
+$compilerOutput | Set-Content (Join-Path $DiagnosticsDirectory 'compiler.txt')
+if ($compilerExitCode -ne 0) { throw 'Could not compile native-load smoke helper; see compiler.txt' }
 $native = Join-Path $ApplicationRoot 'app/resources/native/windows'
 $env:PATH = "$native;$(Join-Path $ApplicationRoot 'runtime/bin');$env:PATH"
 $libraries = @('WebView2Loader.dll', 'vulkan-1.dll', 'libmpv-2.dll', 'player_bridge.dll', 'nuvio_engine.dll', 'libquickjs.dll') |
@@ -90,9 +96,78 @@ foreach ($name in 'skiko-windows-arm64.dll', 'jnidispatch.dll') {
     if (-not $extracted.ContainsKey($name)) { throw "Missing bundled JNI binary: $name" }
     $libraries += $extracted[$name]
 }
-$nativeOutput = & $java '--enable-native-access=ALL-UNNAMED' '-cp' "$DiagnosticsDirectory;$(Join-Path $ApplicationRoot 'app/*')" 'NativeSmoke' @libraries 2>&1 | Out-String
+$nativeOutput = & $java '--enable-native-access=ALL-UNNAMED' "-XX:ErrorFile=$(Join-Path $DiagnosticsDirectory 'hs_err_pid%p-native.log')" '-cp' "$DiagnosticsDirectory;$(Join-Path $ApplicationRoot 'app/*')" 'NativeSmoke' @libraries 2>&1 | Out-String
+$nativeExitCode = $LASTEXITCODE
 $nativeOutput | Set-Content (Join-Path $DiagnosticsDirectory 'native-loads.txt')
-if ($LASTEXITCODE -ne 0) { throw 'A bundled native DLL failed loading or its native API smoke test' }
+if ($nativeExitCode -ne 0) { throw 'A bundled native DLL failed loading or its native API smoke test' }
+
+function Invoke-GuiFailureDiagnostics([string]$FailureMessage) {
+    # This launch is diagnostic evidence only and can never make the real
+    # native-launcher test pass. Keep its state separate from that first run.
+    $diagnosticProfile = Join-Path $DiagnosticsDirectory 'diagnostic-profile'
+    $diagnosticRoaming = Join-Path $diagnosticProfile 'AppData/Roaming'
+    $diagnosticLocal = Join-Path $diagnosticProfile 'AppData/Local'
+    New-Item -ItemType Directory -Force $diagnosticRoaming, $diagnosticLocal | Out-Null
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $java
+    $startInfo.WorkingDirectory = $ApplicationRoot
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.Environment['APPDATA'] = $diagnosticRoaming
+    $startInfo.Environment['LOCALAPPDATA'] = $diagnosticLocal
+    $startInfo.Environment['USERPROFILE'] = $diagnosticProfile
+    $startInfo.Environment['JAVA_TOOL_OPTIONS'] = ''
+    foreach ($argument in @(
+        '--enable-native-access=ALL-UNNAMED',
+        '--add-opens=java.desktop/java.awt=ALL-UNNAMED',
+        '--add-opens=java.desktop/java.awt.event=ALL-UNNAMED',
+        '--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED',
+        '-Dnuvio.updates.disabled=true',
+        "-Dcompose.application.home=$(Join-Path $ApplicationRoot 'app')",
+        "-Dcompose.application.resources.dir=$(Join-Path $ApplicationRoot 'app/resources')",
+        "-Djava.library.path=$native",
+        "-Duser.home=$diagnosticProfile",
+        "-XX:ErrorFile=$(Join-Path $DiagnosticsDirectory 'hs_err_pid%p-diagnostic.log')",
+        '-cp', (Join-Path $ApplicationRoot 'app/*'), 'com.nuvio.app.MainKt'
+    )) { $startInfo.ArgumentList.Add($argument) }
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    $timedOut = $false
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Could not start diagnostic JVM' }
+        $started = $true
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(15000)) {
+            $timedOut = $true
+            $process.Kill($true)
+            [void]$process.WaitForExit(5000)
+        }
+        foreach ($capture in @(
+            @{ Task = $stdout; Name = 'diagnostic-stdout.txt' },
+            @{ Task = $stderr; Name = 'diagnostic-stderr.txt' }
+        )) {
+            if ($capture.Task.Wait(5000)) {
+                $capture.Task.Result | Set-Content (Join-Path $DiagnosticsDirectory $capture.Name)
+            } else {
+                'Output capture did not finish after process termination.' | Set-Content (Join-Path $DiagnosticsDirectory $capture.Name)
+            }
+        }
+        [ordered]@{
+            launcher_test = 'failed'
+            launcher_failure = $FailureMessage
+            diagnostic_only = $true
+            diagnostic_process_timed_out = $timedOut
+            diagnostic_exit_code = $(if ($process.HasExited) { $process.ExitCode } else { $null })
+        } | ConvertTo-Json | Set-Content (Join-Path $DiagnosticsDirectory 'gui-failure.json')
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill($true) }
+        $process.Dispose()
+    }
+}
 
 # Launch through the actual native launcher, with a disposable Windows user profile.
 $profileRoot = Join-Path $DiagnosticsDirectory 'profile'
@@ -100,7 +175,7 @@ $env:APPDATA = Join-Path $profileRoot 'AppData/Roaming'
 $env:LOCALAPPDATA = Join-Path $profileRoot 'AppData/Local'
 $env:USERPROFILE = $profileRoot
 New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
-$env:JAVA_TOOL_OPTIONS = "-Duser.home=`"$profileRoot`""
+$env:JAVA_TOOL_OPTIONS = "-Duser.home=`"$profileRoot`" -XX:ErrorFile=`"$(Join-Path $DiagnosticsDirectory 'hs_err_pid%p.log')`""
 $child = $null
 try {
     $launcher = Start-Process (Join-Path $ApplicationRoot 'Nuvio.exe') -WorkingDirectory $ApplicationRoot -PassThru
@@ -143,6 +218,19 @@ try {
         playback_tested = $false
         hdr_tested = $false
     } | ConvertTo-Json | Set-Content (Join-Path $DiagnosticsDirectory 'result.json')
+} catch {
+    $launcherFailure = $_
+    if ($null -ne $child -and -not $child.HasExited) {
+        $child.Kill($true)
+        [void]$child.WaitForExit(5000)
+    }
+    $launcherFailure.ToString() | Set-Content (Join-Path $DiagnosticsDirectory 'launcher-failure.txt')
+    try {
+        Invoke-GuiFailureDiagnostics $launcherFailure.ToString()
+    } catch {
+        $_.ToString() | Set-Content (Join-Path $DiagnosticsDirectory 'diagnostic-failure.txt')
+    }
+    throw $launcherFailure
 } finally {
     if ($null -ne $child -and -not $child.HasExited) {
         [void]$child.CloseMainWindow()
