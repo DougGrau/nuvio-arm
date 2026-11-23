@@ -47,7 +47,9 @@ The optional `Windows ARM64 release smoke test` GitHub Actions workflow tests an
 already published archive on a Windows ARM64 runner. It verifies the archive,
 starts the bundled JVM, loads the native DLLs, checks the engine API and QuickJS
 evaluation, decodes synthesized PCM audio through EOF with null outputs, opens
-the real launcher with a fresh profile and saves a startup screenshot. A successful smoke run still does
+the real launcher with a fresh profile and captures a startup screenshot on the
+temporary runner. Text results and failure diagnostics are retained in the job
+log and summary; this standalone workflow does not retain the screenshot. A successful smoke run still does
 not validate video playback, hardware decoding, fullscreen behavior or HDR on a
 real display. Consult the release notes and any linked smoke result for the
 specific archive; do not infer a runtime pass from the presence of the workflow.
@@ -143,13 +145,15 @@ publication job has `contents: write`; build and test jobs have read-only access
 Use its `version` input to select the already-published Linux release. Build
 artifacts and Windows diagnostic evidence are retained on the workflow run.
 The checkout must include the committed build scripts; no upstream release is
-created or modified. The repository's Actions setting must be enabled to run it.
+created or modified. The repository's Actions setting must be enabled and permit
+the referenced `actions/*` helpers to run this full build workflow.
 
 The optional smoke workflow accepts the Windows ZIP's numeric release asset ID,
 exact version and SHA-256. It is manual, has read-only repository permissions,
-and does not publish or edit releases. It requires Actions to be enabled and an
-available `windows-11-arm` runner; the inherited upstream publishing workflows
-are not needed for this process.
+and does not publish or edit releases. It uses only native PowerShell steps and
+this repository's test sources, so it works with the `local_only` Actions policy.
+It requires Actions to be enabled and an available `windows-11-arm` runner; the
+inherited upstream publishing workflows are not needed for this process.
 
 ## Licenses and source
 
