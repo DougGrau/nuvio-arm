@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add a verified Windows ARM64 ZIP to its existing private Linux ARM64 release."""
+"""Add a verified Windows ARM64 installer to its existing private Linux ARM64 release."""
 import argparse
 import fcntl
 import hashlib
@@ -27,7 +27,7 @@ def safe_asset_version(version):
 
 
 def expected_filename(version):
-    return f"Nuvio-{safe_asset_version(version)}-windows-arm64.zip"
+    return f"Nuvio-{safe_asset_version(version)}-windows-arm64-setup.exe"
 
 
 def require(condition, message):
@@ -64,21 +64,10 @@ def archive_metadata(artifact):
         info = archive.getinfo(MANIFEST)
         require(info.file_size <= 4 * 1024 * 1024, "Build manifest is too large")
         metadata = json.loads(archive.read(info))
-        require(isinstance(metadata, dict), "Expected a build manifest object")
-        require(metadata.get("schema_version") == 1, "Unsupported build manifest schema")
-        require(metadata.get("platform") == "windows" and metadata.get("architecture") == "arm64",
-                "Expected a Windows ARM64 build")
-        require(metadata.get("verification") == {"level": "static", "windows_arm64_runtime_tested": False},
-                "Expected explicit static-only verification metadata for this Windows build")
-        version = metadata.get("version")
-        validate_version(version)
-        require(artifact.name == expected_filename(version),
-                f"Expected archive filename {expected_filename(version)}")
-        for field in ("source_commit", "source_tree"):
-            require(isinstance(metadata.get(field), str) and GIT_SHA.fullmatch(metadata[field]),
-                    f"Invalid {field} in build manifest")
-        expected = metadata.get("files")
-        require(isinstance(expected, dict) and expected, "Build manifest must list all payload files")
+        validate_manifest(metadata)
+        require(artifact.name == f"Nuvio-{safe_asset_version(metadata['version'])}-windows-arm64.zip",
+                "Expected archive filename for the legacy Windows ZIP")
+        expected = metadata["files"]
         actual = {}
         for member in members:
             if member.is_dir() or member.filename == MANIFEST:
@@ -87,8 +76,76 @@ def archive_metadata(artifact):
             with archive.open(member) as stream:
                 actual[relative] = hashlib.file_digest(stream, "sha256").hexdigest()
         require(expected == actual, "Windows ZIP payload does not match its build manifest")
-        require(all(isinstance(value, str) and SHA256.fullmatch(value) for value in expected.values()),
-                "Invalid payload SHA-256 in build manifest")
+        return metadata
+
+
+def validate_manifest(metadata):
+    require(isinstance(metadata, dict), "Expected a build manifest object")
+    require(metadata.get("schema_version") == 1, "Unsupported build manifest schema")
+    require(metadata.get("platform") == "windows" and metadata.get("architecture") == "arm64",
+            "Expected a Windows ARM64 build")
+    require(metadata.get("verification") == {"level": "static", "windows_arm64_runtime_tested": False},
+            "Expected explicit static-only verification metadata for this Windows build")
+    version = metadata.get("version")
+    validate_version(version)
+    for field in ("source_commit", "source_tree"):
+        require(isinstance(metadata.get(field), str) and GIT_SHA.fullmatch(metadata[field]),
+                f"Invalid {field} in build manifest")
+    expected = metadata.get("files")
+    require(isinstance(expected, dict) and expected, "Build manifest must list all payload files")
+    require(all(isinstance(value, str) and SHA256.fullmatch(value) for value in expected.values()),
+            "Invalid payload SHA-256 in build manifest")
+
+
+def installer_metadata(artifact, sevenzip="7z"):
+    """Verify the embedded payload without executing Windows setup."""
+    artifact = artifact.resolve(strict=True)
+    listing = linux.run([sevenzip, "l", "-slt", "-sccUTF-8", artifact])
+    header, separator, members = listing.partition("\n----------\n")
+    require(separator and "Type = Nsis" in header.splitlines(), "Expected an NSIS installer")
+    paths = set()
+    aliases = set()
+    for line in members.splitlines():
+        if not line.startswith("Path = "):
+            continue
+        name = line.removeprefix("Path = ")
+        parts = name.split("/")
+        require(all(re.fullmatch(r"[A-Za-z0-9_+()., @=$-]+", part)
+                    and part not in (".", "..") and not part.endswith((" ", "."))
+                    for part in parts)
+                and PurePosixPath(name).as_posix() == name,
+                f"Unsafe installer member: {name}")
+        require(name.casefold() not in aliases, f"Duplicate installer member: {name}")
+        aliases.add(name.casefold())
+        paths.add(name)
+    manifest = "windows-arm64-build.json"
+    helpers = {"Uninstall.exe", "$PLUGINSDIR/System.dll", "$PLUGINSDIR/nsDialogs.dll",
+               "$PLUGINSDIR/modern-wizard.bmp"}
+    require({manifest, "Nuvio.exe", "runtime/bin/java.exe", "Uninstall.exe"} <= paths,
+            "Installer is missing its manifest, application, runtime or uninstaller")
+    with tempfile.TemporaryDirectory(prefix="nuvio-installer-verify-") as directory:
+        root = Path(directory)
+        subprocess.run([sevenzip, "x", "-y", "-bso0", f"-o{directory}", str(artifact)], check=True)
+        extracted = set()
+        for file in root.rglob("*"):
+            require(not file.is_symlink(), f"Unexpected installer symlink: {file}")
+            if file.is_file():
+                extracted.add(file.relative_to(root).as_posix())
+        require(paths == extracted, "Extracted installer files differ from listing")
+        marker = root / manifest
+        require(marker.stat().st_size <= 4 * 1024 * 1024, "Build manifest is too large")
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+        validate_manifest(metadata)
+        require(artifact.name == expected_filename(metadata["version"]),
+                f"Expected installer filename {expected_filename(metadata['version'])}")
+        for name in ("Nuvio.exe", "runtime/bin/java.exe"):
+            with (root / name).open("rb") as binary:
+                require(binary.read(2) == b"MZ", f"Missing executable header: {name}")
+                binary.seek(60)
+                binary.seek(int.from_bytes(binary.read(4), "little"))
+                require(binary.read(6) == b"PE\0\0\x64\xaa", f"Expected ARM64 executable: {name}")
+        payload = {name: linux.digest(root / name) for name in paths - helpers - {manifest}}
+        require(metadata["files"] == payload, "Windows installer payload does not match its build manifest")
         return metadata
 
 
@@ -97,9 +154,9 @@ def release_notes(body, filename, checksum, metadata):
     block = (
         f"{SECTION_START}\n"
         "## Windows ARM64\n\n"
-        f"Portable Windows ARM64 download: `{filename}`. Extract the complete ZIP before launching Nuvio.\n"
+        f"Windows 11 ARM64 setup: `{filename}`. Run the installer and then open Nuvio ARM from Start.\n"
         "The Linux ARM64 installer remains available in this same release.\n\n"
-        "Verification: static archive and native architecture checks only. "
+        "Verification at packaging: installer payload hashes and native architecture checks. "
         "Windows ARM64 runtime and playback are untested.\n\n"
         f"Windows-Version: {metadata['version']}\n"
         f"Windows-SHA-256: {checksum}\n"
@@ -149,8 +206,8 @@ def upload_immutable(release, path):
     linux.verify_asset(asset, path)
 
 
-def publish(artifact):
-    metadata = archive_metadata(artifact)
+def publish(artifact, sevenzip="7z"):
+    metadata = installer_metadata(artifact, sevenzip)
     version = metadata["version"]
     tag = linux.tag_for(version)
     repository = linux.api(linux.API)
@@ -166,7 +223,7 @@ def publish(artifact):
         with tempfile.TemporaryDirectory(prefix="nuvio-windows-release-") as directory:
             package = Path(directory) / artifact.name
             shutil.copyfile(artifact, package)
-            require(archive_metadata(package) == metadata, "Windows archive changed while staging its upload")
+            require(installer_metadata(package, sevenzip) == metadata, "Windows installer changed while staging its upload")
             checksum = linux.digest(package)
             checksum_file = package.with_name(package.name + ".sha256")
             checksum_file.write_text(f"{checksum}  {package.name}\n", encoding="utf-8")
@@ -189,7 +246,7 @@ def publish(artifact):
             if body != current.get("body"):
                 current = linux.api(f'{linux.API}/releases/{release["id"]}', {"body": body})
             if linux.digest(artifact) != checksum:
-                raise ValueError("Published ZIP was verified, but the local archive changed during upload; "
+                raise ValueError("Published installer was verified, but the local file changed during upload; "
                                  "local checksum was not written")
             local_checksum = artifact.with_name(artifact.name + ".sha256")
             local_checksum.write_text(checksum_file.read_text(), encoding="utf-8")
@@ -200,14 +257,15 @@ def publish(artifact):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
+    parser.add_argument("--sevenzip", default="7z")
     args = parser.parse_args()
     try:
-        publish(args.artifact.resolve(strict=True))
+        publish(args.artifact.resolve(strict=True), args.sevenzip)
     except (ValueError, KeyError, RuntimeError, OSError, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         print(f"Windows release publication failed. {detail}", file=sys.stderr)
-        print(f"Local archive retained at {args.artifact}", file=sys.stderr)
+        print(f"Local installer retained at {args.artifact}", file=sys.stderr)
         return 1
     return 0
 

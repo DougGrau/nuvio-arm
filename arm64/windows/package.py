@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package the compiled JVM application with verified native Windows ARM64 inputs.
 
-This command builds the launcher and a portable ZIP; publication is a separate
+This command builds the launcher and a per-user installer; publication is a separate
 explicit command. No application profile or host credentials are included.
 """
 from __future__ import annotations
@@ -18,6 +18,8 @@ import zipfile
 from pathlib import Path
 
 import pefile
+
+from installer import build_installer
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -106,6 +108,7 @@ def main():
     parser.add_argument("--build-root", type=Path, required=True)
     parser.add_argument("--toolchain", type=Path, required=True)
     parser.add_argument("--sevenzip", type=Path, required=True)
+    parser.add_argument("--makensis", default="makensis")
     parser.add_argument("--app-jars", type=Path, default=ROOT / "composeApp/build/windows-arm64/app")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs")
     args = parser.parse_args()
@@ -195,18 +198,13 @@ def main():
             "files": {str(path.relative_to(image)): digest(path) for path in sorted(image.rglob("*")) if path.is_file()},
         }
         (image / "windows-arm64-build.json").write_text(json.dumps(metadata, indent=2) + "\n")
-        filename = f"Nuvio-{args.version.replace('~', '-').replace(':', '-')}-windows-arm64.zip"
-        archive_path = args.output_dir / filename
-        if archive_path.exists():
-            parser.error(f"Output already exists: {archive_path}; choose a separate output directory")
-        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for path in sorted(image.rglob("*")):
-                if path.is_file():
-                    archive.write(path, "Nuvio/" + str(path.relative_to(image)))
-        checksum = digest(archive_path)
-        archive_path.with_suffix(".zip.sha256").write_text(f"{checksum}  {filename}\n")
+        filename = f"Nuvio-{args.version.replace('~', '-').replace(':', '-')}-windows-arm64-setup.exe"
+        installer = args.output_dir / filename
+        build_installer(image, installer, args.version, args.makensis)
+        checksum = digest(installer)
+        installer.with_suffix(".exe.sha256").write_text(f"{checksum}  {filename}\n")
         print(f"Verified {len(report)} Windows ARM64 executables/libraries")
-        print(f"Windows runtime/playback remain untested. Archive: {archive_path}\nSHA-256: {checksum}")
+        print(f"Installer: {installer}\nSHA-256: {checksum}")
 
 
 if __name__ == "__main__":

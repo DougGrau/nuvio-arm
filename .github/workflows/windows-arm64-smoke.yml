@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       asset_id:
-        description: 'Existing Windows ZIP release asset ID in this repository'
+        description: 'Existing Windows setup EXE or legacy ZIP asset ID in this repository'
         type: string
         required: true
       version:
-        description: 'Exact build version from the archive manifest'
+        description: 'Exact build version from the build manifest'
         type: string
         default: '0.1.38~alpha+local1'
         required: true
       sha256:
-        description: 'Expected SHA-256 of the Windows ZIP'
+        description: 'Expected SHA-256 of the Windows download'
         type: string
         required: true
 
@@ -95,7 +95,7 @@ jobs:
           Split-Path -Parent $compiler | Add-Content -Path $env:GITHUB_PATH -Encoding utf8
           Write-Output "Selected compiler: $compilerVersion"
           "Compiler: $compilerVersion" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
-      - name: Download and verify the exact private release archive
+      - name: Download and verify the exact private release download
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,19 +114,30 @@ jobs:
             'X-GitHub-Api-Version' = '2022-11-28'
           }
           $asset = Invoke-RestMethod -Uri $endpoint -Headers $headers
-          if ($asset.name -notlike 'Nuvio-*-windows-arm64.zip' -or $asset.state -ne 'uploaded') {
-            throw 'Expected an uploaded Nuvio Windows ARM64 ZIP asset'
+          $installer = $asset.name -match '^Nuvio-[0-9A-Za-z.+-]+-windows-arm64-setup\.exe$'
+          $legacyZip = $asset.name -match '^Nuvio-[0-9A-Za-z.+-]+-windows-arm64\.zip$'
+          if ((-not $installer -and -not $legacyZip) -or $asset.state -ne 'uploaded') {
+            throw 'Expected an uploaded Nuvio Windows ARM64 setup EXE or legacy ZIP'
           }
           if ($asset.digest -and $asset.digest -ne "sha256:$env:EXPECTED_SHA256") {
             throw 'GitHub asset digest does not match the requested SHA-256'
           }
           $headers.Accept = 'application/octet-stream'
-          $archive = Join-Path $env:RUNNER_TEMP 'nuvio-windows-arm64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP $asset.name
           Invoke-WebRequest -Uri $endpoint -Headers $headers -OutFile $archive
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) {
             throw 'Downloaded archive SHA-256 does not match'
           }
-          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'nuvio-smoke')
+          $appRoot = Join-Path $env:RUNNER_TEMP 'nuvio-smoke'
+          if ($installer) {
+            $setup = Start-Process -FilePath $archive -ArgumentList "/S /D=$appRoot" -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Nuvio setup failed ($($setup.ExitCode))" }
+          } else {
+            Expand-Archive -LiteralPath $archive -DestinationPath $appRoot
+            $appRoot = Join-Path $appRoot 'Nuvio'
+          }
+          "NUVIO_SMOKE_APP_ROOT=$appRoot" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          "NUVIO_SMOKE_INSTALLED=$installer" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
           "Verified release asset: $($asset.name)" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
           "SHA-256: $env:EXPECTED_SHA256" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Verify native ARM64 libraries and launch the app
@@ -136,7 +147,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & (Join-Path $env:NUVIO_SMOKE_SOURCE_DIR 'smoke.ps1') `
-            -ApplicationRoot (Join-Path $env:RUNNER_TEMP 'nuvio-smoke/Nuvio') `
+            -ApplicationRoot $env:NUVIO_SMOKE_APP_ROOT `
+            -Installed:($env:NUVIO_SMOKE_INSTALLED -eq 'True') `
             -ExpectedVersion $env:EXPECTED_VERSION `
             -DiagnosticsDirectory (Join-Path $env:RUNNER_TEMP 'nuvio-smoke-diagnostics')
       - name: Record smoke results and selected diagnostics in the job log

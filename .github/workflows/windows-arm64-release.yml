@@ -6,7 +6,7 @@ on:
       version:
         description: 'Exact version of an existing Linux ARM64 release'
         type: string
-        default: '0.1.38~alpha+local1'
+        default: '0.1.38~alpha+local2'
         required: true
 
 permissions:
@@ -22,8 +22,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
-      archive_name: ${{ steps.package.outputs.archive_name }}
-      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+      installer_name: ${{ steps.package.outputs.installer_name }}
+      installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +59,7 @@ jobs:
       - name: Prepare Linux and pinned cross-build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential perl pkg-config curl git unzip xz-utils
+          sudo apt-get install -y build-essential perl pkg-config curl git unzip xz-utils nsis
           python -m pip install pefile==2024.8.26
           python arm64/windows/prepare-cross-tools.py "$RUNNER_TEMP/nuvio-tools"
           echo "$RUNNER_TEMP/nuvio-tools/cmake-3.31.12/bin" >> "$GITHUB_PATH"
@@ -118,18 +118,18 @@ jobs:
           import hashlib, os, pathlib, sys
           sys.path.insert(0, 'arm64')
           import publish_windows_release as windows
-          files = list((pathlib.Path(os.environ['RUNNER_TEMP']) / 'nuvio-output').glob('*.zip'))
-          assert len(files) == 1, 'Expected exactly one packaged archive'
+          files = list((pathlib.Path(os.environ['RUNNER_TEMP']) / 'nuvio-output').glob('*-setup.exe'))
+          assert len(files) == 1, 'Expected exactly one installer'
           path = files[0]
-          metadata = windows.archive_metadata(path)
+          metadata = windows.installer_metadata(path, str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'nuvio-tools/7zip/7zz'))
           assert metadata['version'] == os.environ['RELEASE_VERSION']
           assert metadata['source_commit'] == os.environ['GITHUB_SHA']
           with path.open('rb') as stream:
               digest = hashlib.file_digest(stream, 'sha256').hexdigest()
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'archive_name={path.name}\narchive_sha256={digest}\n')
+              output.write(f'installer_name={path.name}\ninstaller_sha256={digest}\n')
           PY
-      - name: Retain the exact ZIP for testing and publication
+      - name: Retain the exact installer for testing and publication
         uses: actions/upload-artifact@v4
         with:
           name: windows-arm64-package-${{ github.run_id }}
@@ -159,18 +159,20 @@ jobs:
       - name: Verify the exact build and smoke-test Windows ARM64 startup
         shell: pwsh
         env:
-          ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
-          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          INSTALLER_NAME: ${{ needs.build.outputs.installer_name }}
+          INSTALLER_SHA256: ${{ needs.build.outputs.installer_sha256 }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Join-Path (Join-Path $env:RUNNER_TEMP 'nuvio-output') $env:ARCHIVE_NAME
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:ARCHIVE_SHA256) {
+          $installer = Join-Path (Join-Path $env:RUNNER_TEMP 'nuvio-output') $env:INSTALLER_NAME
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:INSTALLER_SHA256) {
             throw 'Build artifact SHA-256 does not match'
           }
-          Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'nuvio-smoke')
+          $appRoot = Join-Path $env:RUNNER_TEMP 'nuvio-smoke'
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$appRoot" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Nuvio setup failed ($($setup.ExitCode))" }
           & ./arm64/windows/smoke.ps1 `
-            -ApplicationRoot (Join-Path $env:RUNNER_TEMP 'nuvio-smoke/Nuvio') `
+            -ApplicationRoot $appRoot -Installed `
             -ExpectedVersion $env:RELEASE_VERSION `
             -DiagnosticsDirectory (Join-Path $env:RUNNER_TEMP 'nuvio-smoke-diagnostics')
       - name: Retain Windows startup evidence
@@ -202,25 +204,27 @@ jobs:
         with:
           name: windows-arm64-package-${{ github.run_id }}
           path: ${{ runner.temp }}/nuvio-output
+      - name: Install archive inspection tooling
+        run: sudo apt-get update && sudo apt-get install -y 7zip
       - name: Add verified Windows downloads to the existing Linux release
         env:
           GH_TOKEN: ${{ github.token }}
-          ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
-          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          INSTALLER_NAME: ${{ needs.build.outputs.installer_name }}
+          INSTALLER_SHA256: ${{ needs.build.outputs.installer_sha256 }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           python - <<'PY'
           import hashlib, os, pathlib, sys
           sys.path.insert(0, 'arm64')
           import publish_windows_release as windows
-          archive = pathlib.Path(os.environ['RUNNER_TEMP']) / 'nuvio-output' / os.environ['ARCHIVE_NAME']
-          with archive.open('rb') as stream:
-              assert hashlib.file_digest(stream, 'sha256').hexdigest() == os.environ['ARCHIVE_SHA256'], 'Archive changed after smoke test'
-          metadata = windows.archive_metadata(archive)
+          installer = pathlib.Path(os.environ['RUNNER_TEMP']) / 'nuvio-output' / os.environ['INSTALLER_NAME']
+          with installer.open('rb') as stream:
+              assert hashlib.file_digest(stream, 'sha256').hexdigest() == os.environ['INSTALLER_SHA256'], 'Installer changed after smoke test'
+          metadata = windows.installer_metadata(installer)
           assert metadata['version'] == os.environ['RELEASE_VERSION']
           assert metadata['source_commit'] == os.environ['GITHUB_SHA']
-          url = windows.publish(archive)
+          url = windows.publish(installer)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f'Windows ARM64 startup smoke passed. Both ARM64 downloads: {url}\n\n')
+              summary.write(f'Windows ARM64 installation and startup smoke passed. Both ARM64 downloads: {url}\n\n')
               summary.write('Native DLL loading, engine API, QuickJS evaluation, synthesized PCM decoding and launcher startup were checked; video playback and real-display HDR remain untested.\n')
           PY

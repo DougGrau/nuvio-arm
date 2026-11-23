@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$ApplicationRoot,
     [Parameter(Mandatory = $true)][string]$ExpectedVersion,
-    [Parameter(Mandatory = $true)][string]$DiagnosticsDirectory
+    [Parameter(Mandatory = $true)][string]$DiagnosticsDirectory,
+    [switch]$Installed
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -33,7 +34,13 @@ function Assert-Arm64PE([System.IO.Stream]$Stream, [string]$Name) {
     } finally { $reader.Dispose() }
 }
 
-$files = @(Get-ChildItem $ApplicationRoot -Recurse -File | Where-Object FullName -ne $manifestPath)
+$uninstaller = Join-Path $ApplicationRoot 'Uninstall.exe'
+if ($Installed -and -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+    throw 'Setup did not create its uninstaller'
+}
+$files = @(Get-ChildItem $ApplicationRoot -Recurse -File | Where-Object {
+    $_.FullName -ne $manifestPath -and (-not $Installed -or $_.FullName -ne $uninstaller)
+})
 if ($files.Count -ne @($manifest.files.PSObject.Properties).Count) {
     throw 'Payload file count differs from build manifest'
 }

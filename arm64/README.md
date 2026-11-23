@@ -1,6 +1,6 @@
 # Nuvio ARM releases
 
-Windows 11 ARM64 portable builds share the matching Linux release in this
+Windows 11 ARM64 setup executables share the matching Linux release in this
 private repository. [Windows download, build and verification instructions](windows/README.md).
 The Windows package has its own recorded source commit and bundled ARM64 Java,
 Skiko, player, torrent and JavaScript runtimes. Adding it preserves the Linux

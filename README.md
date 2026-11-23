@@ -1,6 +1,6 @@
 # Nuvio ARM
 
-Private Linux and Windows ARM64 builds of Nuvio Desktop. The Linux version includes native Wayland HDR playback for the Yoga Slim 7x; Windows uses the native Direct3D/WebView2 player. Matching Ubuntu ARM64 installers and self-contained Windows 11 ARM64 portable ZIPs share one release with SHA-256 checksums.
+Private Linux and Windows ARM64 builds of Nuvio Desktop. The Linux version includes native Wayland HDR playback for the Yoga Slim 7x; Windows uses the native Direct3D/WebView2 player. Matching Ubuntu ARM64 installers and self-contained Windows 11 ARM64 setup executables share one release with SHA-256 checksums.
 
 [Download the latest release](https://github.com/DougGrau/nuvio-arm/releases/latest) · [Linux build and release instructions](arm64/README.md) · [Windows ARM64 instructions](arm64/windows/README.md)
 

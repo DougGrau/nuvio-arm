@@ -51,7 +51,7 @@ class ArchiveTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.path = Path(self.directory.name) / publisher.expected_filename(VERSION)
+        self.path = Path(self.directory.name) / "Nuvio-0.1.38-alpha+local1-windows-arm64.zip"
 
     def test_all_bytes_must_match_manifest(self):
         archive(self.path)
@@ -89,11 +89,11 @@ class ArchiveTests(unittest.TestCase):
 class NotesTests(unittest.TestCase):
     def test_preserves_linux_notes_and_identical_retry(self):
         original = linux_release()["body"]
-        updated = publisher.release_notes(original, "test.zip", "c" * 64, manifest())
+        updated = publisher.release_notes(original, "test.exe", "c" * 64, manifest())
         self.assertTrue(updated.startswith(original.rstrip() + "\n\n"))
-        self.assertEqual(publisher.release_notes(updated, "test.zip", "c" * 64, manifest()), updated)
+        self.assertEqual(publisher.release_notes(updated, "test.exe", "c" * 64, manifest()), updated)
         with self.assertRaisesRegex(ValueError, "different Windows metadata"):
-            publisher.release_notes(updated, "test.zip", "d" * 64, manifest())
+            publisher.release_notes(updated, "test.exe", "d" * 64, manifest())
 
     def test_linux_asset_identity_and_checksum_required(self):
         release = linux_release()
@@ -112,7 +112,8 @@ class NotesTests(unittest.TestCase):
 class PublishTests(unittest.TestCase):
     def test_published_release_appends_windows_without_mutating_linux(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = archive(Path(directory) / publisher.expected_filename(VERSION))
+            path = Path(directory) / publisher.expected_filename(VERSION)
+            path.write_bytes(b"fixture installer")
             release = linux_release()
             original_assets = copy.deepcopy(release["assets"])
             calls = []
@@ -156,7 +157,7 @@ class PublishTests(unittest.TestCase):
             with patch.object(publisher.linux, "api", side_effect=api), \
                  patch.object(publisher.linux, "run", side_effect=run), \
                  patch.object(publisher.linux, "git", return_value=directory), \
-                 patch.object(publisher, "validate_version"):
+                 patch.object(publisher, "installer_metadata", return_value=manifest()):
                 self.assertEqual(publisher.publish(path), release["html_url"])
                 self.assertEqual([{key: value for key, value in item.items() if key != "download_count"}
                                   for item in release["assets"][:2]], original_assets)
@@ -196,8 +197,9 @@ class PublishTests(unittest.TestCase):
 
     def test_unpushed_or_different_source_tree_stops_before_upload(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = archive(Path(directory) / publisher.expected_filename(VERSION))
-            with patch.object(publisher, "validate_version"), \
+            path = Path(directory) / publisher.expected_filename(VERSION)
+            path.write_bytes(b"fixture installer")
+            with patch.object(publisher, "installer_metadata", return_value=manifest()), \
                  patch.object(publisher.linux, "run") as run, \
                  patch.object(publisher.linux, "api", side_effect=[
                      {"private": True, "full_name": publisher.linux.REPOSITORY},
