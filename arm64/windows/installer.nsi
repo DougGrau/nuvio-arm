@@ -3,6 +3,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"
+!include "x64.nsh"
 !define PRODUCT "Nuvio ARM"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NuvioARM-${RELEASE_VERSION}"
 Name "${PRODUCT} ${RELEASE_VERSION}"
@@ -22,9 +23,7 @@ ShowInstDetails show
 
 Function .onInit
     ; The setup stub runs under emulation. Check the underlying Windows architecture.
-    System::Call 'kernel32::IsWow64Process2(p -1, *i .r0, *i .r1) i.r2'
-    ${If} $2 != 1
-    ${OrIf} $1 != 0xAA64
+    ${IfNot} ${IsNativeARM64}
         MessageBox MB_ICONSTOP "Nuvio ARM requires Windows 11 on ARM64." /SD IDOK
         SetErrorLevel 1
         Quit
