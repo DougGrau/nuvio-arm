@@ -2,6 +2,7 @@ package com.nuvio.app.core.storage
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -18,8 +19,13 @@ internal object DesktopStorage {
         resolveAppDataDir().also { Files.createDirectories(it) }
     }
 
-    val cacheDir: Path by lazy {
-        resolveCacheDir().also { Files.createDirectories(it) }
+    val cacheDir: Path by lazy { createCacheDirectory(resolveCacheDir()) }
+
+    internal fun createCacheDirectory(preferred: Path): Path = try {
+        Files.createDirectories(preferred)
+    } catch (_: IOException) {
+        // The cache holds native libraries. Never reuse a shared temporary path.
+        Files.createTempDirectory("nuvio-cache-")
     }
 
     fun store(name: String): Store = synchronized(stores) {

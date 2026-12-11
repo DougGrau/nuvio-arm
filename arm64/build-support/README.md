@@ -84,7 +84,7 @@ bash arm64/build-support/main-lab/cursor/overlay.sh \
 
 `composeApp/libs/release-client-config.jar` contains twelve platform-independent
 client configuration classes extracted from Nuvio Desktop's public
-`0.1.38-alpha` application JAR. Each class was verified byte-for-byte against
+`0.1.42-alpha` application JAR. Each class was verified byte-for-byte against
 that release. The source archive digest, class digests and retained config JAR
 digest are in `release-client-config.json`. These are the upstream application's
 client settings. Account sessions, add-on credentials, libraries and watch
@@ -99,10 +99,16 @@ python3 arm64/build-support/extract-release-config.py \
   /path/to/upstream/composeApp-desktop.jar /path/to/release-client-config.jar
 ```
 
-The repository descends from `NuvioMedia/NuvioDesktop` commit
-`fca444b96ea03251fb21dc46ac5de035d3358806` (`0.1.36-alpha`) and is merged with
-`35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d` (`0.1.38-alpha`), whose release ships the same engine library.
-The included ARM engine library was
-built from `NuvioMedia/nuvio-engine` commit
-`167f8541d2e07212a9cf7034b9ca4a0c3b6be4d3`. Upstream licenses and notices remain
-with the application sources and packaged dependencies.
+The Linux image is based on `NuvioMedia/NuvioDesktop` release `0.1.42-alpha`
+(`61ffbf9fe212bd64c37b58e6b60d891076bd3d21`). Rebuild the Wayland host hooks
+against Compose `1.13.0` and the GPU Home renderer against Skiko `0.156.1`;
+the matching `skiko-awt-runtime-linux-arm64` provides the native Skiko library.
+Keep the ARM native member of the X11 fallback JAR and use Sherpa ONNX
+`1.13.8`'s Linux AArch64 JAR, not the x64 native JAR from the public package.
+
+The bundled Linux ARM64 engine uses `NuvioMedia/nuvio-engine` release `v0.1.7`
+(`371c9fa4f57cd8f025f3fec69d609fb44fee41c6`), built with its Ubuntu 22.04
+ARM64 container recipe and libtorrent `2.0.12`. The stripped ELF SHA-256 is
+`37d6404d182f88f6ebde29b31162e209a6e0f4b2262ea00ef4742c8eaa536804`.
+Place the same engine in the app JAR and image resource tree, and include
+the package's third-party licenses beside the existing notices.

@@ -1,7 +1,7 @@
 {
-  "config_jar_sha256": "83bdb87af6f6c541fc71e7adf118523b681076d8cdb58429ba89c3a1cab46ffa",
+  "config_jar_sha256": "ae5fbfd09b77d5692b4d44e146261f316bc4270bb6912429528ce1da6830cd17",
   "entries": {
-    "com/nuvio/app/core/build/AppVersionConfig.class": "a6801ab5f2a01d8eb49bb85d70e01bed1c3f6d065417186db4f707259bce50d7",
+    "com/nuvio/app/core/build/AppVersionConfig.class": "3597cfd547bf60802f99a3cfdacca4216571da7c2e4f9a4a2dbb87761c3ffda3",
     "com/nuvio/app/core/diagnostics/SentryConfig.class": "91ebe36a201f230efe8cf9bc360df06fb3328ed08cf91ef82a6aacfb4af81c55",
     "com/nuvio/app/core/network/SupabaseConfig.class": "c1ba069f924fdcee16faeaeb49454e7aee94b840e90de0123c26a96f31371eec",
     "com/nuvio/app/features/debrid/PremiumizeConfig.class": "e84ac816ba8ea739fe7682be3ecda7c677c95ff671d91ae0cb39cdf280d8c551",
@@ -14,9 +14,9 @@
     "com/nuvio/app/features/tmdb/TmdbConfig.class": "fe73808b8c2c21187ee62180e8d1fcb3d98105c9053e9d02404b25b78505fdf9",
     "com/nuvio/app/features/trakt/TraktConfig.class": "e0d5f9b80d66cdbc62d28aefe132d3f8f0753e9440ed62411c406f157c646abf"
   },
-  "source_app_jar": "composeApp-desktop-df7e35e8e64c19713819e7cd937f466.jar",
-  "source_app_sha256": "ae919db758f97ab82fee0cd50782efe4ab5955e3874c367c3b4531d78c83ae91",
-  "upstream_commit": "35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d",
-  "upstream_release": "0.1.38-alpha",
+  "source_app_jar": "composeApp-desktop-c567e0dd3cb6cdf7bd62ca463cd944b.jar",
+  "source_app_sha256": "a413c9ae5ae22cb0519c5b0283985eb4c1c69826ecc1a0cba752e09283ecb183",
+  "upstream_commit": "61ffbf9fe212bd64c37b58e6b60d891076bd3d21",
+  "upstream_release": "0.1.42-alpha",
   "upstream_repository": "https://github.com/NuvioMedia/NuvioDesktop"
 }

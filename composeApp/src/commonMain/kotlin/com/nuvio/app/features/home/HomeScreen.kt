@@ -20,7 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.AppScreenTab
@@ -37,6 +36,7 @@ import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
+import com.nuvio.app.core.ui.heroStretchOverscroll
 import com.nuvio.app.core.ui.rememberHeroStretchState
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
@@ -104,10 +104,13 @@ import com.nuvio.app.features.watching.domain.isReleasedBy
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.home.components.HomeCollectionRowSection
+import com.nuvio.app.features.home.components.prefetchDesktopPosterItems
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -198,10 +201,23 @@ fun HomeScreen(
     }
 
     LaunchedEffect(homeListState, navBarScrollState) {
-        snapshotFlow {
-            (homeListState.firstVisibleItemIndex * 80f) + homeListState.firstVisibleItemScrollOffset.toFloat()
-        }.collect { calculatedOffset ->
-            navBarScrollState?.updateScrollOffset(AppScreenTab.Home, calculatedOffset)
+        val scrollState = navBarScrollState ?: return@LaunchedEffect
+        if (isDesktop) {
+            // Desktop TopBar only checks whether Home has scrolled past its 35px threshold; emit
+            // once per crossing instead of mutating Compose snapshot state on every scroll pixel.
+            snapshotFlow {
+                homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 35
+            }
+                .distinctUntilChanged()
+                .collect { scrolledAway ->
+                    scrollState.updateScrollOffset(AppScreenTab.Home, if (scrolledAway) 100f else 0f)
+                }
+        } else {
+            snapshotFlow {
+                (homeListState.firstVisibleItemIndex * 80f) + homeListState.firstVisibleItemScrollOffset.toFloat()
+            }.collect { calculatedOffset ->
+                scrollState.updateScrollOffset(AppScreenTab.Home, calculatedOffset)
+            }
         }
     }
 
@@ -353,20 +369,6 @@ fun HomeScreen(
     val profileState by ProfileRepository.state.collectAsStateWithLifecycle()
     val activeProfileId = profileState.activeProfile?.profileIndex ?: 1
     val cwCacheGeneration by ContinueWatchingEnrichmentCache.generation.collectAsStateWithLifecycle()
-    var hasUserScrolledContinueWatching by remember(activeProfileId) { mutableStateOf(false) }
-    var hasUserScrolledUpcoming by remember(activeProfileId) { mutableStateOf(false) }
-
-    LaunchedEffect(activeProfileId, continueWatchingListState) {
-        snapshotFlow { continueWatchingListState.isScrollInProgress }.collect { isScrolling ->
-            if (isScrolling) hasUserScrolledContinueWatching = true
-        }
-    }
-
-    LaunchedEffect(activeProfileId, upcomingListState) {
-        snapshotFlow { upcomingListState.isScrollInProgress }.collect { isScrolling ->
-            if (isScrolling) hasUserScrolledUpcoming = true
-        }
-    }
 
     var nextUpItemsBySeries by remember(activeProfileId, effectiveWatchProgressSource) {
         mutableStateOf<Map<String, Pair<Long, ContinueWatchingItem>>>(emptyMap())
@@ -591,8 +593,6 @@ fun HomeScreen(
     val hasContinueWatchingRows = continueWatchingItems.isNotEmpty() || upcomingItems.isNotEmpty()
 
     LaunchedEffect(activeProfileId) {
-        hasUserScrolledContinueWatching = false
-        hasUserScrolledUpcoming = false
         continueWatchingListState.scrollToItem(0)
         upcomingListState.scrollToItem(0)
     }
@@ -654,15 +654,17 @@ fun HomeScreen(
         if (completedSeriesCandidates.isEmpty()) {
             nextUpItemsBySeries = emptyMap()
             processedNextUpContentIds = emptySet()
-            saveContinueWatchingSnapshots(
-                profileId = activeProfileId,
-                source = effectiveWatchProgressSource,
-                cacheGeneration = cwCacheGeneration,
-                nextUpItemsBySeries = emptyMap(),
-                visibleContinueWatchingEntries = visibleContinueWatchingEntries,
-                todayIsoDate = CurrentDateProvider.todayIsoDate(),
-                seedLastWatchedMap = emptyMap(),
-            )
+            withContext(Dispatchers.Default) {
+                saveContinueWatchingSnapshots(
+                    profileId = activeProfileId,
+                    source = effectiveWatchProgressSource,
+                    cacheGeneration = cwCacheGeneration,
+                    nextUpItemsBySeries = emptyMap(),
+                    visibleContinueWatchingEntries = visibleContinueWatchingEntries,
+                    todayIsoDate = CurrentDateProvider.todayIsoDate(),
+                    seedLastWatchedMap = emptyMap(),
+                )
+            }
             return@ScreenActivityEffect
         }
 
@@ -959,6 +961,61 @@ fun HomeScreen(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val homeSectionPadding = homeSectionHorizontalPaddingForWidth(maxWidth.value)
         val posterCardStyle = rememberPosterCardStyleUiState()
+        if (isDesktop && sectionsMap.isNotEmpty()) {
+            val platformContext = coil3.compose.LocalPlatformContext.current
+            val isLandscapeMode = posterCardStyle.catalogLandscapeModeEnabled
+            val alwaysShowLandscapeClearlogo = posterCardStyle.alwaysShowLandscapeClearlogo
+            val animatedPrefetch = posterCardStyle.animatedArtworkMode != com.nuvio.app.core.ui.AnimatedArtworkMode.Off
+            val orderedHomeRows = remember(keyedEnabledHomeItems, sectionsMap, collectionsMap) {
+                keyedEnabledHomeItems.mapNotNull { keyedItem ->
+                    val settingsItem = keyedItem.value
+                    if (settingsItem.isCollection) {
+                        collectionsMap[settingsItem.key] ?: return@mapNotNull null
+                        keyedItem.lazyKey to null
+                    } else {
+                        val section = sectionsMap[settingsItem.key] ?: return@mapNotNull null
+                        if (section.items.isEmpty()) return@mapNotNull null
+                        keyedItem.lazyKey to section
+                    }
+                }
+            }
+            val homeRowIndexByKey = remember(orderedHomeRows) {
+                orderedHomeRows.withIndex().associate { (index, pair) -> pair.first to index }
+            }
+            LaunchedEffect(
+                homeListState,
+                orderedHomeRows,
+                isLandscapeMode,
+                alwaysShowLandscapeClearlogo,
+                animatedPrefetch,
+            ) {
+                snapshotFlow {
+                    homeListState.layoutInfo.visibleItemsInfo
+                        .lastOrNull { it.key in homeRowIndexByKey }
+                        ?.key
+                }
+                    .distinctUntilChanged()
+                    .collectLatest { lastVisibleRowKey ->
+                        if (orderedHomeRows.isEmpty()) return@collectLatest
+                        delay(80L)
+                        val lastRowIndex = lastVisibleRowKey?.let { homeRowIndexByKey[it] } ?: -1
+                        val startRow = (lastRowIndex + 1).coerceAtLeast(0)
+                        val endRow = (startRow + 2).coerceAtMost(orderedHomeRows.size)
+                        for (rowIndex in startRow until endRow) {
+                            val section = orderedHomeRows[rowIndex].second ?: continue
+                            prefetchDesktopPosterItems(
+                                platformContext = platformContext,
+                                items = section.items,
+                                startIndex = 0,
+                                endIndexExclusive = minOf(8, section.items.size),
+                                isLandscapeMode = isLandscapeMode,
+                                alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
+                                animated = animatedPrefetch,
+                            )
+                        }
+                    }
+            }
+        }
         val homeCatalogPreviewLimit = if (isDesktop) {
             homeCatalogPreviewLimitForWidth(
                 maxWidthDp = maxWidth.value,
@@ -1002,7 +1059,7 @@ fun HomeScreen(
 
         val heroStretchState = rememberHeroStretchState(homeListState)
         val heroStretchModifier = if (showHeroSlot) {
-            Modifier.nestedScroll(heroStretchState.nestedScrollConnection)
+            Modifier.heroStretchOverscroll(heroStretchState)
         } else {
             Modifier
         }
@@ -1220,6 +1277,13 @@ fun HomeScreen(
                             val section = sectionsMap[settingsItem.key]
                             if (section != null && section.items.isNotEmpty()) {
                                 item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
+                                    val viewAllClick = remember(onCatalogClick, section, homeCatalogPreviewLimit) {
+                                        if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                            onCatalogClick?.let { cb -> { cb(section) } }
+                                        } else {
+                                            null
+                                        }
+                                    }
                                     HomeCatalogRowSection(
                                         section = section,
                                         entries = if (isDesktop) {
@@ -1231,11 +1295,7 @@ fun HomeScreen(
                                         },
                                         modifier = Modifier.padding(bottom = 12.dp),
                                         sectionPadding = homeSectionPadding,
-                                        onViewAllClick = if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
-                                            onCatalogClick?.let { { it(section) } }
-                                        } else {
-                                            null
-                                        },
+                                        onViewAllClick = viewAllClick,
                                         watchedKeys = watchedUiState.watchedKeys,
                                         fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                         onPosterClick = onPosterClick,
@@ -1243,6 +1303,14 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (homeUiState.isLoading) {
+                        item(key = "home_loading_more_catalogs", contentType = "skeleton") {
+                            HomeSkeletonRow(
+                                horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
+                            )
                         }
                     }
                 }

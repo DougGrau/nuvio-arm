@@ -1,19 +1,20 @@
 # Nuvio ARM releases
 
-Windows 11 ARM64 setup executables share the matching Linux release in this
-private repository. [Windows download, build and verification instructions](windows/README.md).
+When a matching Windows 11 ARM64 setup executable is available, it is attached
+to the same Linux release in this private repository. For older Windows builds,
+see the [Windows download, build and verification instructions](windows/README.md).
 The Windows package has its own recorded source commit and bundled ARM64 Java,
 Skiko, player, torrent and JavaScript runtimes. Adding it preserves the Linux
 installer, checksum and original release tag.
 
-This private project contains the customized Nuvio Desktop source for Ubuntu ARM64. It includes the native Wayland HDR player, GPU Home renderer, playback controls, chapter and cursor fixes, the local11 title-bar clipping fix, the local12 playback-control sizing correction, and the local13 F-key fullscreen shortcut improvements. Release local14 added an AI upscaling setting to the Picture panel; local15 removes it again and is otherwise the local13 application. The source is merged with upstream `0.1.38-alpha` (`NuvioMedia/NuvioDesktop@35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d`); releases up to local15 were based on `0.1.36-alpha` (`fca444b96ea03251fb21dc46ac5de035d3358806`).
+This private project contains the customized Nuvio Desktop source for Ubuntu ARM64. It includes the native Wayland HDR player, GPU Home renderer, in-window playback controls, chapter and cursor fixes, and the F-key fullscreen shortcut. The Linux source is updated to upstream `0.1.42-alpha` (`NuvioMedia/NuvioDesktop@61ffbf9fe212bd64c37b58e6b60d891076bd3d21`). The previous `0.1.38-alpha` line was based on `35bdb2a77ca86b4141588832a3fc3ca0c80bfc4d`.
 
 ## Build and publish an installer
 
 Package a prepared application image with its next Debian version. The image must contain `bin/nuvio-iris`, the application JAR and native libraries, JBR runtime, and the selected Rose Gold icon.
 
 ```sh
-python3 arm64/package_deb.py ready-image /path/to/Nuvio '0.1.38~alpha+local2'
+python3 arm64/package_deb.py ready-image /path/to/Nuvio '0.1.42~alpha+local1'
 ```
 
 The default output directory is `outputs/`. Use `--output-dir` to select another directory. The existing laptop command `python3 work/package/bundle.py deb-from-image APPDIR VERSION` delegates to this same builder, including the local release scripts that already call it.
@@ -34,7 +35,7 @@ python3 arm64/publish_release.py /path/to/nuvio-desktop-arm64_VERSION_arm64.deb
 
 The current release combines a prepared upstream application image with locally compiled ARM native libraries and patched Compose/Skiko dependencies. A clean clone needs the corresponding JDK, native dependency headers/libraries and baseline image before reproducing that build. The included helper sources describe these inputs and the build steps. [Build support](build-support/README.md)
 
-The small `composeApp/libs/release-client-config.jar` contains the twelve public configuration classes from the original upstream release. Its extraction script verifies the original application JAR. [Configuration provenance](build-support/release-client-config.json)
+The small `composeApp/libs/release-client-config.jar` contains the twelve public configuration classes from the corresponding upstream release. Its extraction script verifies the original application JAR. [Configuration provenance](build-support/release-client-config.json)
 
 The upstream GitHub Actions workflows remain in source for reference; their
 publishing jobs target upstream Android, iOS and desktop infrastructure and
